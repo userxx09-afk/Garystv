@@ -1026,6 +1026,18 @@ const SettingsView = {
       if (linux) this.windowsUpdates($('#updServer', pane), '');
       return;
     }
+    // Vega Fire TV: its screens are inside the app, and a sideloaded Vega app can't update itself.
+    if (!window.GTVAndroid && window.ReactNativeWebView) {
+      const mine = window.GTV_APP_VERSION || '';
+      const behind = mine && st.version && mine !== st.version;
+      pane.innerHTML = `<div class="box"><h3>Updates</h3>
+        <div>This app: <b>${esc(mine || 'an early version')}</b> (Vega Fire TV)</div>
+        <div>${behind ? `✨ The GarysTV it's connected to has <b>${esc(st.version)}</b>. Reinstall this app from a computer to get the newest screens.` : '✅ Same version as the GarysTV it\'s connected to.'}</div>
+        <div class="s">Vega Fire TVs only take apps installed from a computer in Developer Mode, so this app can't update itself: reinstall the newest GarysTV-Vega.vpkg (steps in vega/README.md on GitHub). Fire TVs that run Fire OS update themselves.</div>
+        ${linux ? '' : server}</div><div id="updServer"></div>`;
+      if (linux) this.windowsUpdates($('#updServer', pane), '');
+      return;
+    }
     if (Updates.windowsApp || linux) return this.windowsUpdates(pane, server);
     pane.innerHTML = `<div class="box"><h3>Updates</h3>${server}
       <div>This screen comes from that GarysTV, so it changes whenever that is updated: there's nothing to install here.</div></div>`;

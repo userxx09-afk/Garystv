@@ -161,13 +161,43 @@ const DvrView = {
 
   showFolder(g) {
     if (!g) return;
-    $('#dvrDetail').innerHTML = `<div class="title">${esc(g.title)}</div><div class="meta">${g.items.length} recordings · ${fmt.size(g.items.reduce((a, r) => a + (r.size || 0), 0))}</div>
-      <div class="desc">${esc(g.items[0].desc || '')}</div><div class="s">Press OK to open this folder.</div>`;
+    const box = $('#dvrDetail');
+    box.dataset.for = `f-${g.title}`;
+    box.innerHTML = `<div class="title">${esc(g.title)}</div><div class="meta">${g.items.length} recordings · ${fmt.size(g.items.reduce((a, r) => a + (r.size || 0), 0))}</div>
+      <div class="desc">${esc(g.items[0].desc || '')}</div><div class="s">Press OK to open this folder.</div><div class="tm-info"></div>`;
+    this.addTmdb(box, `f-${g.title}`, g.items[0], !!g.items[0].desc);
+  },
+
+  // TMDb's poster, rating and synopsis for a recording (the same lookup as Movies / Shows), after a
+  // moment so scrolling stays quick. The synopsis only when the guide gave none.
+  tmdbLooked: new Map(),
+  tmdbFor(r) {
+    const movie = (r.source && /^m~/.test(String(r.source.vod || ''))) || (r.season == null && /movie|film/i.test([r.category, ...(r.categories || [])].join(' ')));
+    const k = `${movie ? 'movies' : 'shows'}|${r.title}`;
+    if (!this.tmdbLooked.has(k)) {
+      const p = api.get(`/api/tmdb?kind=${movie ? 'movies' : 'shows'}&name=${encodeURIComponent(r.title)}&year=${encodeURIComponent(movie && r.year ? r.year : '')}`).catch(() => ({ status: 'error' }));
+      this.tmdbLooked.set(k, p);
+      p.then((t) => { if (t.status !== 'found' && t.status !== 'none') this.tmdbLooked.delete(k); });
+    }
+    return this.tmdbLooked.get(k);
+  },
+  addTmdb(box, id, r, hasDesc) {
+    clearTimeout(this.tmdbTimer);
+    this.tmdbTimer = setTimeout(async () => {
+      const t = await this.tmdbFor(r);
+      const slot = box.dataset.for === id && $('.tm-info', box);
+      if (!slot || t.status !== 'found') return;
+      slot.innerHTML = `${t.poster ? `<img src="${esc(t.poster)}" alt="" onerror="this.remove()">` : ''}<div>
+        <div class="tm-t">${esc([t.title, t.year].filter(Boolean).join(' · '))}${t.rating ? ` · ★ ${esc(t.rating)} on TMDb` : ''}</div>
+        ${!hasDesc && t.overview ? `<div class="desc">${esc(t.overview)}</div>` : ''}</div>`;
+    }, 300);
   },
 
   showRec(r) {
     if (!r) return;
-    $('#dvrDetail').innerHTML = `<div class="title">${esc(r.title)}</div>
+    const box = $('#dvrDetail');
+    box.dataset.for = r.id;
+    box.innerHTML = `<div class="title">${esc(r.title)}</div>
       <div class="sub">${esc([fmt.se(r), r.subtitle].filter(Boolean).join('  ·  '))}</div>
       <div class="meta"><span>${esc(r.channelNumber)} ${esc(r.channelName)}</span><span>${fmt.when(r.start)}</span><span>${fmt.dur(r.end - r.start)}</span><span>${fmt.size(r.size)}</span>
         <span class="status-pill st-${r.status}">${r.status === 'recording' ? '● Recording' : r.status === 'importing' ? (r.paused ? '❚❚ Paused' : `${addingWord(r)} · ${r.progress || 0}%`) : r.status}</span>${r.simulated ? '<span class="tag">PRACTICE</span>' : ''}${r.at ? `<span class="tag">AT ${esc(r.at.toUpperCase())}</span>` : ''}</div>
@@ -175,7 +205,9 @@ const DvrView = {
       ${r.status === 'importing' && r.paused ? '<div class="s" style="color:var(--yellow)">Paused. Press OK to resume or cancel it.</div>' : r.status === 'importing' && r.waiting ? `<div class="s" style="color:var(--yellow)">${esc(r.waiting)}</div>` : ''}
       <div class="desc">${esc(r.desc || '')}</div>
       ${r.position > 30 ? `<div class="s">Stopped at ${fmt.clock(r.position)}</div>` : ''}
-      ${r.saved ? '<div class="s">★ Saved: never deleted to make room or by a series\' keep limit.</div>' : ''}`;
+      ${r.saved ? '<div class="s">★ Saved: never deleted to make room or by a series\' keep limit.</div>' : ''}
+      <div class="tm-info"></div>`;
+    this.addTmdb(box, r.id, r, !!r.desc);
   },
 
   // Save (★): never deleted by a series rule's "keep N" or when the disk fills.

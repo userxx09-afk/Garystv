@@ -258,6 +258,40 @@ const App = {
   // The download of a movie / episode / archived show (vod id), if there is one that hasn't failed.
   downloadOf(id) { return (this.recordings || []).find((r) => r.source && r.source.vod === id && r.status !== 'failed') || null; },
 
+  // ---------- what's in My Recordings for a movie, show or episode ----------
+  // { vodId, title, season, episode } -> its recordings (a download of it, or a recording of a show
+  // with the same name; for an episode, the same season and episode too). Newest first.
+  recordingsFor({ vodId, title, season, episode }) {
+    const norm = (s) => String(s || '').toLowerCase()
+      .replace(/^[a-z]{2,3}\s*[|:-]\s+/, '') // "EN - " and the like from IPTV lists
+      .replace(/\(\d{4}\)|\[[^\]]*\]|\b(4k|uhd|fhd|hd|hdr|sd|multi)\b/g, ' ')
+      .replace(/^the\s+/, '').replace(/&/g, 'and').replace(/[^a-z0-9]+/g, ' ').trim();
+    const want = norm(title);
+    const ep = season != null && episode != null;
+    return (this.recordings || []).filter((r) => {
+      if (r.status === 'failed') return false;
+      if (vodId && r.source && r.source.vod === vodId) return true;
+      if (!want || norm(r.title) !== want) return false;
+      return !ep || (+r.season === +season && +r.episode === +episode);
+    }).sort((a, b) => (b.start || 0) - (a.start || 0));
+  },
+
+  // Those recordings' details, to go under a title's details. '' if there are none.
+  recordingsHtml(recs, { episodes = false } = {}) {
+    if (!recs || !recs.length) return '';
+    const one = (r) => {
+      const what = episodes ? [fmt.se(r), r.subtitle].filter(Boolean).join(' · ') : '';
+      const status = r.status === 'recording' ? '● Recording now'
+        : r.status === 'importing' ? (r.paused ? '❚❚ Download paused' : `⤓ ${r.imported === 'download' ? 'Downloading' : 'Adding'}${r.waiting ? ' (waiting)' : ` · ${r.progress || 0}%`}`)
+          : r.watched ? '✓ Watched' : r.position > 30 ? `Stopped at ${fmt.clock(r.position)}` : '';
+      const where = r.imported === 'download' ? 'Downloaded' : [r.channelNumber, r.channelName].filter(Boolean).join(' ');
+      const bits = [where, r.start ? fmt.when(r.start) : '', r.end > r.start ? fmt.dur(r.end - r.start) : '', fmt.size(r.size), r.saved ? '★ Saved' : '', r.at ? `At ${r.at}` : ''].filter(Boolean);
+      return `<div class="rec-line">${what ? `<b>${esc(what)}</b> · ` : ''}${esc(bits.join(' · '))}${status ? ` · <span class="rec-st">${esc(status)}</span>` : ''}</div>`;
+    };
+    const shown = recs.slice(0, 3);
+    return `<div class="rec-info"><div class="rec-h">● In My Recordings${recs.length > 1 ? ` (${recs.length})` : ''}</div>${shown.map(one).join('')}${recs.length > shown.length ? `<div class="rec-line">and ${recs.length - shown.length} more in My Recordings</div>` : ''}</div>`;
+  },
+
   // A choice for a menu: "Download", or where its download is at. -> { label, value } or null.
   downloadChoice(id) {
     const r = this.downloadOf(id);
