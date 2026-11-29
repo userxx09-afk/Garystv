@@ -92,6 +92,7 @@ class MainActivity : Activity() {
         setContentView(web)
         web.requestFocus()
         web.loadUrl("file:///android_asset/www/index.html")
+        AutoStart.watch(this) // keeps "start when the Fire TV turns on" listening, if it's on
     }
 
     // OK: a press is an ordinary OK (sent when it's let go); held for a moment, it's 10001, which
@@ -187,6 +188,22 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun exit() = runOnUiThread { finish() }
+
+        // Settings > When it starts: "off", "on" or "needs-permission" (Fire OS 8 without
+        // "Display over other apps"). Turning it on asks Android for that screen where there is one.
+        @JavascriptInterface
+        fun autoStart(): String = AutoStart.state(this@MainActivity)
+
+        @JavascriptInterface
+        fun setAutoStart(on: Boolean): String {
+            AutoStart.set(this@MainActivity, on)
+            if (on && !AutoStart.allowed(this@MainActivity)) runOnUiThread {
+                try {
+                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                } catch (_: Exception) { /* Fire TV has no such screen; Settings says what to do */ }
+            }
+            return AutoStart.state(this@MainActivity)
+        }
 
         // Saving a file (a backup): Android's file picker asks where, then it's written there.
         // Answers through GTV_SAVED(state, detail): 'saved' (detail: the file's name), 'cancelled',

@@ -494,7 +494,8 @@ const SettingsView = {
     pane.innerHTML = `<div class="box"><h3>When GarysTV starts on this TV</h3>
       <div class="s">Saved on this TV only, so every TV can start its own way. Use ← → (or OK) to change each one.</div>
       <div id="stRows" style="display:grid;gap:.5rem;margin:.8rem 0;max-width:40rem"></div>
-      <div class="s">${last ? `Last channel watched here: ${esc(last.number)} ${esc(last.name)}` : 'No channel watched on this TV yet; until then it opens the Guide.'}</div></div>`;
+      <div class="s">${last ? `Last channel watched here: ${esc(last.number)} ${esc(last.name)}` : 'No channel watched on this TV yet; until then it opens the Guide.'}</div></div>
+      ${this.autoStartBox()}`;
     const cur = { ...s };
     const save = () => { try { localStorage.setItem('gtv.start', JSON.stringify(cur)); } catch (_) { /* private mode */ } };
     const at = (vals, v) => Math.max(0, vals.findIndex((x) => x.value === v));
@@ -502,6 +503,45 @@ const SettingsView = {
     rows.append(optionRow('Open', opens, at(opens, s.open), (v) => { cur.open = v; save(); }));
     rows.append(optionRow('Guide shows', shows, at(shows, s.list), (v) => { cur.list = v; save(); }));
     rows.firstChild.dataset.key = 'st-open'; rows.lastChild.dataset.key = 'st-list';
+    this.autoStartRow(pane);
+  },
+
+  // "Start GarysTV when the Fire TV turns on": the Fire TV app (Fire OS) can; Vega sticks can't.
+  autoStartBox() {
+    const fireOs = window.GTVAndroid && GTVAndroid.setAutoStart;
+    const vega = !window.GTVAndroid && window.ReactNativeWebView;
+    if (fireOs) return '<div class="box"><h3>When the Fire TV turns on</h3><div id="asRow" style="max-width:40rem;margin:.5rem 0"></div><div class="s" id="asNote"></div></div>';
+    if (vega) return `<div class="box"><h3>When the Fire TV turns on</h3>
+      <div class="s">This Fire TV stick runs Amazon's newer Vega system, which doesn't let an app open by itself when the TV turns on, so GarysTV can't do that here. Press the Home button and pick GarysTV, or put it first in your apps row.</div></div>`;
+    if (window.GTVAndroid) return '<div class="box"><h3>When the Fire TV turns on</h3><div class="s">Update this app (Settings > Updates) to have GarysTV open by itself when the Fire TV turns on.</div></div>';
+    return '';
+  },
+
+  autoStartRow(pane) {
+    const row = $('#asRow', pane);
+    if (!row) return;
+    const note = $('#asNote', pane);
+    const say = (state) => {
+      note.innerHTML = state === 'needs-permission'
+        ? '⚠️ This Fire TV (Fire OS 8) also has to allow GarysTV to "display over other apps" before it can open by itself. Fire TV has no menu for that, so it is switched on once from a computer on the same network (Developer options > ADB debugging on, then <b>adb shell appops set local.garystv SYSTEM_ALERT_WINDOW allow</b>).'
+        : state === 'on' ? '✅ GarysTV opens by itself when this Fire TV wakes up or restarts (it waits a couple of seconds for the Fire TV home screen first).'
+          : 'Turn this on to skip the Fire TV home screen: GarysTV opens by itself whenever this Fire TV wakes up or restarts.';
+    };
+    const vals = [{ value: false, label: 'Off' }, { value: true, label: 'Open GarysTV' }];
+    let state = 'off';
+    try { state = GTVAndroid.autoStart(); } catch (_) { /* older app */ }
+    row.append(optionRow('When the Fire TV turns on', vals, state === 'off' ? 0 : 1, (on) => {
+      try { say(GTVAndroid.setAutoStart(on)); } catch (e) { toast(e.message); }
+    }));
+    row.firstChild.dataset.key = 'st-autostart';
+    say(state);
+    // Back from Android's permission screen: show whether it's allowed now.
+    const again = () => {
+      if (document.hidden) return;
+      if (!document.body.contains(note)) { document.removeEventListener('visibilitychange', again); return; }
+      try { say(GTVAndroid.autoStart()); } catch (_) { /* older app */ }
+    };
+    document.addEventListener('visibilitychange', again);
   },
 
   // ---------- recording ----------
