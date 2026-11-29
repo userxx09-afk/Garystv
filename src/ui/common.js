@@ -372,3 +372,67 @@ document.addEventListener('click', (e) => {
   if (!h || !$('#hints').contains(h)) return;
   (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', { key: h.dataset.press, bubbles: true, cancelable: true }));
 });
+
+// Where a movie or show streams: Netflix, Hulu and the like (core/tmdb.js watch, from TMDb).
+// Netflix and Hulu don't let other apps play their shows, so on Fire TV the best we can do is
+// open their app; Back there comes back here. Elsewhere it's just shown.
+const Watch = {
+  looked: new Map(),
+  // Fire TV app ids per service, first installed one wins.
+  APPS: {
+    Netflix: ['com.netflix.ninja'],
+    Hulu: ['com.hulu.plus'],
+    'Disney+': ['com.disney.disneyplus'],
+    Max: ['com.wbd.stream', 'com.hbo.hbonow'],
+    'Prime Video': ['com.amazon.firebat', 'com.amazon.avod.thirdpartyclient', 'com.amazon.avod'],
+    Peacock: ['com.peacocktv.peacockandroid'],
+    'Paramount+': ['com.cbs.ott'],
+    'Apple TV+': ['com.apple.atve.amazon.appletv'],
+    YouTube: ['com.amazon.firetv.youtube', 'com.google.android.youtube.tv'],
+    Tubi: ['com.tubitv'],
+    'Pluto TV': ['tv.pluto.android'],
+  },
+  // t: the TMDb answer for the title. -> [{ name, type, logo }], [] when unknown.
+  get(kind, t) {
+    if (!t || t.status !== 'found' || !t.tmdbId) return Promise.resolve([]);
+    const k = `${kind}|${t.tmdbId}`;
+    if (!this.looked.has(k)) {
+      const p = api.get(`/api/tmdb/watch?kind=${kind}&id=${encodeURIComponent(t.tmdbId)}`)
+        .then((r) => { if (r.status !== 'found') this.looked.delete(k); return r.services || []; })
+        .catch(() => { this.looked.delete(k); return []; }); // an older server, or TMDb down
+      this.looked.set(k, p);
+    }
+    return this.looked.get(k);
+  },
+  // The app for a service on this Fire TV, or null (not installed, or not a Fire TV).
+  app(name) {
+    if (!(window.GTVAndroid && GTVAndroid.hasApp && GTVAndroid.openApp)) return null;
+    return (this.APPS[name] || []).find((p) => { try { return GTVAndroid.hasApp(p); } catch (_) { return false; } }) || null;
+  },
+  // "Streaming on Netflix · Hulu", or '' if nowhere.
+  line(list) {
+    if (!list || !list.length) return '';
+    const names = (type) => list.filter((s) => s.type === type).map((s) => esc(s.name)).join(' · ');
+    const sub = names('sub'), free = names('free');
+    return `<div class="watch-on">${sub ? `Streaming on <b>${sub}</b>` : ''}${sub && free ? '<br>' : ''}${free ? `Free on <b>${free}</b>` : ''}</div>`;
+  },
+  // Menu choices for the services whose app is on this TV: value "watch:<name>".
+  choices(list) {
+    return (list || []).filter((s) => this.app(s.name)).map((s) => ({ label: `▶  Open in ${s.name}`, value: `watch:${s.name}` }));
+  },
+  // Opens the service's app at its home screen: Netflix and Hulu don't take a link to a title
+  // from other apps, so the title is found there with that app's own search.
+  open(name) {
+    const p = this.app(name);
+    if (!p) { toast(`${name} isn't installed on this TV`); return false; }
+    const ok = !!GTVAndroid.openApp(p, '');
+    if (!ok) toast(`Couldn't open ${name}`);
+    return ok;
+  },
+  // A picked menu value: opens the app if it was one of ours. -> whether it was.
+  picked(value) {
+    if (typeof value !== 'string' || !value.startsWith('watch:')) return false;
+    this.open(value.slice(6));
+    return true;
+  },
+};

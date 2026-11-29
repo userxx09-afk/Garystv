@@ -3,7 +3,7 @@
 // episodes. Where you stopped is remembered, so "Continue watching" picks up there.
 // The panel on the right shows TMDb's poster, rating and synopsis for the
 // highlighted title (core/tmdb.js), or says why it can't.
-/* global App, Player, SearchView */
+/* global App, Player, SearchView, Watch */
 const PAGE = 60; // posters drawn at a time; "More" adds the next lot (TVs slow down with thousands)
 
 function libraryView(kind) {
@@ -49,7 +49,8 @@ function libraryView(kind) {
         }
         box.innerHTML = `${t.poster ? `<img src="${esc(pic(t.poster))}" alt="" onerror="this.remove()">` : ''}<div class="it">${esc(t.title)}</div>
           <div class="im">${esc([t.year, t.rating ? `★ ${t.rating} on TMDb` : ''].filter(Boolean).join(' · '))}</div>
-          <div class="ip">${esc(t.overview || v.plot || 'No synopsis.')}</div>${recs}`;
+          <div class="ip">${esc(t.overview || v.plot || 'No synopsis.')}</div><div class="watch-slot"></div>${recs}`;
+        Watch.get(kind, t).then((list) => { const slot = box.dataset.for === v.id && $('.watch-slot', box); if (slot) slot.innerHTML = Watch.line(list); });
         // A poster the provider didn't have
         const card = $(`[data-item="${CSS.escape(v.id)}"] .pimg.none, [data-cont="${CSS.escape(v.id)}"] .pimg.none`);
         if (card && t.poster) { card.classList.remove('none'); card.insertAdjacentHTML('afterbegin', `<img src="${esc(pic(t.poster))}" alt="">`); }
@@ -165,6 +166,8 @@ function libraryView(kind) {
         try { [this.show, t] = await Promise.all([api.get(`/api/vod/show/${encodeURIComponent(v.id)}`), this.tmdb(v.name || '', v.year)]); } catch (e) { toast(e.message); return; }
         this.show.poster ||= v.poster || (t.status === 'found' && t.poster) || '';
         if (t.status === 'found') { this.show.plot ||= t.overview; this.show.rating ||= t.rating; this.show.year ||= t.year; }
+        this.show.tmdb = t;
+        this.show.watch = await Watch.get(kind, t);
         // Land on the episode to watch next (after the last one watched), else the very first.
         const all = this.show.seasons.flatMap((x) => x.episodes);
         const land = all.find((e) => e.id === this.show.next) || all[0];
@@ -178,17 +181,20 @@ function libraryView(kind) {
       try { m = { ...v, ...(await api.get(`/api/vod/movie/${encodeURIComponent(v.id)}`)) }; } catch (_) { /* play anyway */ }
       const t = await this.tmdb(v.name, v.year);
       if (t.status === 'found') { m.plot ||= t.overview; m.rating ||= t.rating; m.poster ||= t.poster; m.year ||= t.year; }
+      const watch = await Watch.get(kind, t);
       const saved = this.continueItems().find((c) => c.id === v.id);
       const choices = saved
         ? [{ label: `▶  Resume from ${fmt.clock(saved.position)}`, value: 'resume', cls: 'primary' }, { label: '⟲  Start over', value: 'play' }]
         : [{ label: '▶  Watch', value: 'play', cls: 'primary' }];
+      choices.push(...Watch.choices(watch));
       choices.push(App.downloadChoice(v.id));
       choices.push({ label: this.isFav(v.id) ? '★ Take off favorites' : '☆ Add to favorites', value: 'fav' }, { label: 'Close', value: null });
       const body = `<div class="vod-info">${m.poster ? `<img src="${esc(pic(m.poster))}" alt="">` : ''}<div>
         <div class="meta" style="color:var(--muted)">${esc([m.year, m.genre, m.duration ? fmt.dur(m.duration * 1000) : '', m.rating ? `★ ${m.rating}` : ''].filter(Boolean).join(' · '))}</div>
         <div class="s" style="color:#c4d1e6;line-height:1.5">${esc(m.plot || '')}</div>
-        ${m.cast ? `<div class="s" style="color:var(--muted)">With ${esc(m.cast)}</div>` : ''}${this.recHtml(v)}</div></div>`;
+        ${m.cast ? `<div class="s" style="color:var(--muted)">With ${esc(m.cast)}</div>` : ''}${Watch.line(watch)}${this.recHtml(v)}</div></div>`;
       const c = await Modal.menu(m.name, body, choices);
+      if (Watch.picked(c)) return;
       const item = { title: m.name, subtitle: m.year || '', duration: m.duration || 0, poster: m.poster || '' };
       if (c === 'resume') Player.play('vod', v.id, { offset: saved.position, item });
       if (c === 'play') Player.play('vod', v.id, { item });
@@ -242,8 +248,9 @@ function libraryView(kind) {
             <h2><span class="btn nav" data-key="up" id="upBtn">‹ ${esc(this.title)}</span> ${esc(s.name)}</h2>
             <div class="meta">${esc([s.year, s.genre, s.rating ? `★ ${s.rating}` : '', `${s.seasons.length} season${s.seasons.length === 1 ? '' : 's'}`].filter(Boolean).join(' · '))}</div>
             <div class="desc">${esc(s.plot || '')}</div>
+            ${Watch.line(s.watch)}
             <div id="epRec">${this.recHtml(s)}</div>
-            <div class="seasons"><span class="btn nav" data-key="favshow" id="favShow">${this.isFav(s.id) ? '★ Favorite' : '☆ Add to favorites'}</span>${season && season.episodes.length ? `<span class="btn nav" data-key="dlseason" id="dlSeason">⤓ Download Season ${season.season}</span>` : ''}${s.seasons.map((x) => `<span class="btn nav${x === season ? ' picked' : ''}" data-key="s-${x.season}" data-season="${x.season}">${x.episodes.length && x.episodes.every((e) => watched.has(e.id)) ? '✓ ' : ''}Season ${x.season}</span>`).join('')}</div>
+            <div class="seasons"><span class="btn nav" data-key="favshow" id="favShow">${this.isFav(s.id) ? '★ Favorite' : '☆ Add to favorites'}</span>${Watch.choices(s.watch).map((c) => `<span class="btn nav" data-key="${esc(c.value)}" data-watch="${esc(c.value)}">▶ ${esc(c.value.slice(6))}</span>`).join('')}${season && season.episodes.length ? `<span class="btn nav" data-key="dlseason" id="dlSeason">⤓ Download Season ${season.season}</span>` : ''}${s.seasons.map((x) => `<span class="btn nav${x === season ? ' picked' : ''}" data-key="s-${x.season}" data-season="${x.season}">${x.episodes.length && x.episodes.every((e) => watched.has(e.id)) ? '✓ ' : ''}Season ${x.season}</span>`).join('')}</div>
           </div></div>
           <div class="list" id="eps">${season ? season.episodes.map((e) => {
             const at = saved.get(e.id), seen = watched.has(e.id), next = e.id === s.next;
@@ -255,6 +262,7 @@ function libraryView(kind) {
       $('#upBtn', root).onclick = () => this.closeShow();
       if ($('#dlSeason', root)) $('#dlSeason', root).onclick = () => this.downloadSeason(season);
       $('#favShow', root).onclick = async () => { await this.toggleFav({ id: s.id, name: s.name, poster: s.poster, year: s.year, rating: s.rating }); App.render('favshow'); };
+      $$('[data-watch]', root).forEach((el) => { el.onclick = () => Watch.picked(el.dataset.watch); });
       $$('[data-season]', root).forEach((el) => { el.onclick = () => { this.season = +el.dataset.season; App.render(`s-${el.dataset.season}`); }; });
       // Under the show's details: the highlighted episode's recording, else the show's.
       const showRecs = this.recHtml(s);
@@ -285,7 +293,7 @@ function libraryView(kind) {
       await this.reloadShow(`e-${epId}`);
     },
     async reloadShow(focus) {
-      const keep = { poster: this.show.poster, plot: this.show.plot, rating: this.show.rating, year: this.show.year };
+      const keep = { poster: this.show.poster, plot: this.show.plot, rating: this.show.rating, year: this.show.year, tmdb: this.show.tmdb, watch: this.show.watch };
       try { this.show = { ...(await api.get(`/api/vod/show/${encodeURIComponent(this.show.id)}`)) }; } catch (_) { return; }
       for (const [k, v] of Object.entries(keep)) this.show[k] ||= v;
       App.render(focus);

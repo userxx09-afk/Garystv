@@ -385,6 +385,7 @@ function createServer(core) {
     ['GET', '/api/vod/movie/:id', (q, b, p) => vod.movie(decodeURIComponent(p.id))],
     ['GET', '/api/vod/show/:id', (q, b, p) => vod.show(decodeURIComponent(p.id))],
     ['GET', '/api/tmdb', (q) => tmdb.lookup(q.kind, q.name, q.year).then((t) => { if (t.poster) images.prefetch([t.poster]); return t; })],
+    ['GET', '/api/tmdb/watch', (q) => tmdb.watch(q.kind, q.id)],
     ['POST', '/api/tmdb/clear', () => tmdb.clearCache()],
     ['GET', '/api/images', () => images.stats()],
     ['POST', '/api/images/clear', () => images.clear()],

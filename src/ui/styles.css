@@ -410,3 +410,6 @@ input[type=checkbox].nav.focus { outline: 3px solid var(--focus-bg); outline-off
 .tm-info img { width: 7rem; border-radius: .4rem; flex: none; aspect-ratio: 2 / 3; object-fit: cover; }
 .tm-info > div { display: flex; flex-direction: column; gap: .4rem; min-width: 0; }
 .tm-info .tm-t { color: var(--muted); }
+/* Where a title streams (Watch in common.js) */
+.watch-on { color: #9fd3a8; font-size: .95rem; line-height: 1.4; }
+.watch-on b { color: #d4f5da; font-weight: 600; }

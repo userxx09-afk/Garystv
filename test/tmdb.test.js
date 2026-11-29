@@ -4,7 +4,7 @@ const http = require('http');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { Tmdb, parseTitle, similarity } = require('../src/core/tmdb');
+const { Tmdb, parseTitle, similarity, watchList } = require('../src/core/tmdb');
 const { Store } = require('../src/core/store');
 
 test('Provider names become a title and year', () => {
@@ -134,4 +134,45 @@ test('A list is looked up in the background and its answers are ready to peek at
     tmdb.warm('movies', [{ name: 'The Matrix', year: '1999' }]);
     assert.equal(calls.length, n, 'already known: not asked again');
   } finally { clearTimeout(tmdb.saveTimer); server.close(); }
+});
+
+test('Where to stream: one line per service, subscriptions first, no rent/buy', () => {
+  const w = watchList({
+    link: 'https://www.themoviedb.org/movie/603/watch?locale=US',
+    flatrate: [
+      { provider_name: 'Netflix Standard with Ads', display_priority: 5, logo_path: '/na.jpg' },
+      { provider_name: 'Netflix', display_priority: 1, logo_path: '/n.jpg' },
+      { provider_name: 'Starz Amazon Channel', display_priority: 3 },
+      { provider_name: 'Hulu', display_priority: 2, logo_path: '/h.jpg' },
+    ],
+    free: [{ provider_name: 'Tubi TV', display_priority: 9 }],
+    rent: [{ provider_name: 'Apple TV', display_priority: 1 }],
+  });
+  assert.deepEqual(w.services.map((s) => `${s.name}/${s.type}`), ['Netflix/sub', 'Hulu/sub', 'Tubi/free', 'Starz Amazon Channel/sub']);
+  assert.equal(w.services[0].logo, 'https://image.tmdb.org/t/p/w92/n.jpg');
+  assert.equal(w.link, 'https://www.themoviedb.org/movie/603/watch?locale=US');
+  assert.deepEqual(watchList(undefined).services, []);
+});
+
+test('Where to stream is asked once and kept', async () => {
+  const calls = [];
+  const server = http.createServer((req, res) => {
+    calls.push(req.url);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ results: { US: { flatrate: [{ provider_name: 'Hulu' }] }, CA: { flatrate: [{ provider_name: 'Crave' }] } } }));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gtv-tmdb-'));
+  const settings = { tmdbKey: 'good-v3' };
+  const tmdb = new Tmdb({ store: new Store(dir), settings }, { api: `http://127.0.0.1:${server.address().port}` });
+  try {
+    const a = await tmdb.watch('shows', '1396');
+    assert.deepEqual(a.services.map((s) => s.name), ['Hulu']);
+    assert.match(calls[0], /^\/tv\/1396\/watch\/providers\?/);
+    await tmdb.watch('shows', 1396);
+    assert.equal(calls.length, 1);
+    assert.deepEqual((await tmdb.watch('shows', 'x')).services, []);
+    settings.tmdbKey = '';
+    assert.equal((await tmdb.watch('shows', 1396)).status, 'nokey');
+  } finally { server.close(); clearTimeout(tmdb.saveTimer); }
 });

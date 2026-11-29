@@ -15,6 +15,8 @@
 const API = 'https://api.themoviedb.org/3';
 const IMG = 'https://image.tmdb.org/t/p/w342';
 const KEEP_FOUND = 60 * 86400000, KEEP_NONE = 14 * 86400000, MAX = 20000;
+const KEEP_WATCH = 3 * 86400000; // where to stream changes often
+const LOGO = 'https://image.tmdb.org/t/p/w92';
 const WARM_AT_ONCE = 2, WARM_MAX = 2000;
 
 // Quality, codec, audio and subtitle tags providers put on titles. None of them
@@ -236,6 +238,33 @@ class Tmdb {
     return year && fy === year ? { m: first, score: top ? Math.max(0, top.score) : 0 } : null;
   }
 
+  // Where a title streams (TMDb's watch providers, from JustWatch): the services that include it
+  // with a subscription or for free, in the region set (US by default). Rent/buy is left out.
+  // -> { status: found | nokey | error, services: [{ name, type: sub | free, logo }], link }
+  region() { return String(this.core.settings.watchRegion || 'US').toUpperCase(); }
+
+  async watch(kind, tmdbId) {
+    if (!this.key()) return { status: 'nokey' };
+    const n = parseInt(tmdbId, 10);
+    if (!(n > 0)) return { status: 'found', services: [], link: '' };
+    const tv = kind === 'shows';
+    const id = `watch|${tv ? 'tv' : 'movie'}|${n}|${this.region()}`;
+    const hit = this.cache[id];
+    if (hit && Date.now() - hit.at < KEEP_WATCH) return hit;
+    if (!this.pending.has(id)) {
+      this.pending.set(id, this.ask(`/${tv ? 'tv' : 'movie'}/${n}/watch/providers`, {})
+        .then((r) => watchList(((r && r.results) || {})[this.region()]))
+        .finally(() => this.pending.delete(id)));
+    }
+    try {
+      const info = await this.pending.get(id);
+      this.remember(id, info);
+      return info;
+    } catch (e) {
+      return { status: 'error', error: e.name === 'TimeoutError' ? 'TMDb did not answer.' : e.message };
+    }
+  }
+
   // Scrolling past posters looks up many titles quickly, so the file is written a moment after the last one.
   remember(id, info) {
     const all = this.cache;
@@ -247,4 +276,38 @@ class Tmdb {
   }
 }
 
-module.exports = { Tmdb, parseTitle, similarity };
+// TMDb lists plans separately ("Netflix" and "Netflix Standard with Ads") and add-on channels
+// sold through another service ("Starz Amazon Channel"). One line per service, by its plain name;
+// add-on channels only when nothing else has it.
+const PLAIN = [
+  [/^netflix/i, 'Netflix'], [/^hulu/i, 'Hulu'], [/^disney/i, 'Disney+'], [/^(hbo )?max\b/i, 'Max'],
+  [/^(amazon )?prime video/i, 'Prime Video'], [/^peacock/i, 'Peacock'], [/^paramount/i, 'Paramount+'],
+  [/^apple tv/i, 'Apple TV+'], [/^youtube/i, 'YouTube'], [/^tubi/i, 'Tubi'], [/^pluto/i, 'Pluto TV'],
+];
+const ADDON = /\s(amazon channel|apple tv channel|roku premium channel)$/i;
+function plainName(raw) {
+  const name = String(raw || '').trim();
+  if (ADDON.test(name)) return name;
+  const hit = PLAIN.find(([re]) => re.test(name));
+  return hit ? hit[1] : name;
+}
+function watchList(region) {
+  const r = region || {};
+  const out = [], seen = new Set();
+  const add = (p, type, addons) => {
+    const name = plainName(p.provider_name);
+    if (!name || ADDON.test(name) !== addons) return;
+    const base = name.replace(ADDON, '').toLowerCase();
+    if (seen.has(base)) return;
+    seen.add(base);
+    out.push({ name, type, logo: p.logo_path ? LOGO + p.logo_path : '' });
+  };
+  const by = (list) => (list || []).slice().sort((a, b) => (a.display_priority || 0) - (b.display_priority || 0));
+  for (const addons of [false, true]) {
+    for (const p of by(r.flatrate)) add(p, 'sub', addons);
+    for (const p of by(r.free).concat(by(r.ads))) add(p, 'free', addons);
+  }
+  return { status: 'found', services: out, link: r.link || '' };
+}
+
+module.exports = { Tmdb, parseTitle, similarity, watchList };

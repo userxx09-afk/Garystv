@@ -19,6 +19,22 @@
     <queries>
         <package android:name="org.videolan.vlc" />
         <package android:name="com.xfinity.cloudtvr.tenfoot" />
+        <!-- Movies & Shows: "Open in Netflix" and the like, for titles that stream there (Watch in common.js) -->
+        <package android:name="com.netflix.ninja" />
+        <package android:name="com.hulu.plus" />
+        <package android:name="com.disney.disneyplus" />
+        <package android:name="com.wbd.stream" />
+        <package android:name="com.hbo.hbonow" />
+        <package android:name="com.amazon.firebat" />
+        <package android:name="com.amazon.avod.thirdpartyclient" />
+        <package android:name="com.amazon.avod" />
+        <package android:name="com.peacocktv.peacockandroid" />
+        <package android:name="com.cbs.ott" />
+        <package android:name="com.apple.atve.amazon.appletv" />
+        <package android:name="com.amazon.firetv.youtube" />
+        <package android:name="com.google.android.youtube.tv" />
+        <package android:name="com.tubitv" />
+        <package android:name="tv.pluto.android" />
     </queries>
 
     <!-- The GarysTV server speaks plain HTTP on the home network. -->
