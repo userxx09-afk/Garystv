@@ -218,12 +218,25 @@ const SettingsView = {
       <div class="box"><h3>Guide sources</h3>
         <div class="s">Guide data fills in show names and times. HDHomeRun tuners include a free short-range guide; for a full 1-2 week guide, point to an XMLTV file or link (for example from Schedules Direct, about $35/year). IPTV playlists that include a guide link are added automatically.</div>
         <div class="actions"><div class="btn nav primary" id="refreshG">↻ Refresh guide now</div><div class="btn nav" id="addX">+ Add XMLTV guide</div></div></div>
+      <div class="box"><h3>Favorites without a guide</h3>
+        <div class="s">Favorite channels (and the ones on favorites lists) that no guide matched get looked for under other names, in other feeds of the same channel and in free public guides. What's found is added to the extra guide.</div>
+        <div class="s" id="favGInfo">${this.favGuideInfo(st.favGuides)}</div>
+        <div class="actions"><div class="btn nav" id="favG">🔍 Look again now</div></div></div>
       ${st.guides.map((g) => `<div class="box" data-g="${g.id}"><h3>${esc(g.name)} <span class="tag">${esc(g.type)}</span></h3>
         <div class="s">${esc(g.config.url || '')}</div>
         <div class="s">${esc(g.info || 'Not loaded yet')}${g.lastRefresh ? ` · updated ${fmt.when(g.lastRefresh)}` : ''}</div>
         <div class="actions">${g.type === 'xmltv' ? '<div class="btn nav" data-gact="edit">Edit</div>' : ''}<div class="btn nav danger" data-gact="remove">Remove</div></div></div>`).join('')}`;
     $('#refreshG', pane).onclick = async () => { toast('Refreshing guide...'); await api.post('/api/guides/refresh'); toast('Guide updated'); };
     $('#addX', pane).onclick = () => this.guideDialog();
+    $('#favG', pane).onclick = async () => {
+      toast('Looking for guides for your favorites...');
+      try {
+        const r = await api.post('/api/guides/favorites');
+        const info = $('#favGInfo', pane);
+        if (info) info.innerHTML = this.favGuideInfo(r);
+        toast(r && r.added && r.added.length ? `Found ${r.added.length} more` : 'Nothing new found');
+      } catch (e) { toast(e.message); }
+    };
     $$('[data-g]', pane).forEach((box) => {
       const g = st.guides.find((x) => x.id === box.dataset.g);
       $$('[data-gact]', box).forEach((b) => {
@@ -233,6 +246,14 @@ const SettingsView = {
         };
       });
     });
+  },
+
+  favGuideInfo(f) {
+    if (!f) return 'Not checked yet. It runs after each guide refresh.';
+    const parts = [`Checked ${fmt.when(f.at)}.`, `${f.found || 0} found in the public guides.`];
+    if (f.missing && f.missing.length) parts.push(`Still no listings: ${f.missing.map(esc).join(', ')}.`);
+    else parts.push('Every favorite has listings or a guide match.');
+    return parts.join(' ');
   },
 
   guideDialog(existing) {

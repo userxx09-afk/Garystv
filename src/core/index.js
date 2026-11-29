@@ -27,6 +27,7 @@ const commercials = require('./commercials');
 const { Tuners, capacity } = require('./tuners');
 const { Storage } = require('./storage');
 const { Importer } = require('./importer');
+const favGuides = require('./guide/fav-guides');
 
 const GUIDES = [require('./guide/xmltv'), require('./guide/hdhomerun-guide'), require('./guide/demo-guide')];
 const guideType = (t) => GUIDES.find((g) => g.type === t) || (() => { throw new Error(`Unknown guide type ${t}`); })();
@@ -356,9 +357,23 @@ class DvrCore extends EventEmitter {
   // The extra guides (guide/extra-guides.json): each is added once, kept in step with the file
   // (its link and channels) at every start, and stays gone if you remove it in Settings.
   // The Free TV ones only while there's a Free TV source.
+  // Plus the channels found for favorites (fav-guides.js), each matched to that one channel.
+  extraGuideList() {
+    const found = this.store.read('favGuidesFound', []); // [{ fileId, channelId, guideId, name }]
+    if (!found.length) return EXTRA_GUIDES;
+    const out = EXTRA_GUIDES.map((g) => ({ ...g, channels: [...g.channels] }));
+    for (const f of found) {
+      const file = favGuides.CATALOG.find((c) => c.id === f.fileId);
+      let g = out.find((x) => x.id === f.fileId);
+      if (!g && file) out.push(g = { id: file.id, name: file.name, url: file.url, channels: [] });
+      if (g) g.channels.push({ name: f.name, guideId: f.guideId, channelId: f.channelId });
+    }
+    return out;
+  }
+
   wantedExtraGuides() {
     const freeTv = this.sources.some((s) => s.type === 'free');
-    return EXTRA_GUIDES.map((x) => (freeTv ? x : { ...x, channels: x.channels.filter((c) => !c.tvgId) })).filter((x) => x.channels.length);
+    return this.extraGuideList().map((x) => (freeTv ? x : { ...x, channels: x.channels.filter((c) => !c.tvgId) })).filter((x) => x.channels.length);
   }
 
   syncExtraGuides({ refresh = false } = {}) {
@@ -368,7 +383,7 @@ class DvrCore extends EventEmitter {
     // A built-in guide no longer wanted (Free TV removed, or dropped from the files) goes too.
     for (const g of this.guides.filter((gg) => gg.builtin && !wanted.some((x) => x.id === gg.builtin))) { this.dropGuide(g.id); changed = true; }
     for (const x of wanted) {
-      const config = { url: x.url, only: x.channels.map((c) => c.guideId) };
+      const config = { url: x.url, only: [...new Set(x.channels.map((c) => c.guideId))] };
       const have = this.guides.find((g) => g.builtin === x.id);
       if (have) {
         if (have.name !== x.name || JSON.stringify(have.config) !== JSON.stringify(config)) { this.updateGuide(have.id, { name: x.name, config }); changed = true; }
@@ -386,7 +401,7 @@ class DvrCore extends EventEmitter {
     const out = new Map();
     const has = (name, words) => (words || []).some((w) => ` ${name} `.includes(` ${normWords(w)} `));
     const known = new Set(this.guideData.channels.map((c) => c.id));
-    for (const x of EXTRA_GUIDES) {
+    for (const x of this.extraGuideList()) {
       const g = this.guides.find((gg) => gg.builtin === x.id);
       if (!g) continue;
       for (const rule of x.channels) {
@@ -394,6 +409,10 @@ class DvrCore extends EventEmitter {
         if (!known.has(guideId)) continue; // not downloaded yet, or that file stopped carrying it
         for (const ch of channels) {
           if (out.has(ch.id)) continue;
+          if (rule.channelId) {
+            if (ch.id === rule.channelId) out.set(ch.id, { guideId, score: 100, reason: `found for favorites (${g.name})` });
+            continue;
+          }
           if (rule.tvgId) {
             if (ch.tvgId === rule.tvgId) out.set(ch.id, { guideId, score: 100, reason: `Free TV guide (${g.name.replace(/^.*\((.*)\)$/, '$1')})` });
             continue;
@@ -462,6 +481,7 @@ class DvrCore extends EventEmitter {
       }
       this.store.writeSoon('guidedata', { channels: allChannels, programs: allPrograms }).catch((e) => this.note(`couldn't save the guide: ${e.message}`));
       this.reconcileChannels();
+      if (!this.demo) setTimeout(() => this.findFavGuides().catch((e) => this.note(`favorites guide: ${e.message}`)), 1000);
     })().finally(() => { this.refreshing = null; });
     return this.refreshing;
   }
@@ -470,11 +490,119 @@ class DvrCore extends EventEmitter {
     const auto = this.channels.filter((c) => c.mapMode === 'auto');
     const matches = reconcile(auto, this.guideData.channels);
     const extra = this.extraMatches(auto);
-    this.store.write('channels', this.channels.map((c) => {
+    let channels = this.channels.map((c) => {
       const m = extra.get(c.id) || matches.get(c.id);
       return m ? { ...c, guideId: m.guideId, matchScore: m.score, matchReason: m.reason } : c;
-    }));
+    });
+    const fav = this.favMatches(channels);
+    if (fav.size) channels = channels.map((c) => { const m = fav.get(c.id); return m ? { ...c, guideId: m.guideId, matchScore: m.score, matchReason: m.reason } : c; });
+    this.store.write('channels', channels);
     this.changed('channels');
+  }
+
+  // ---------- guides for favorites (guide/fav-guides.js) ----------
+  // Favorite channels (starred, or on any favorites list) on automatic matching that have no
+  // listings to show: no match, or matched to a listing that has nothing ahead.
+  favsWithoutGuide(channels = this.channels) {
+    const onList = new Set(this.favLists.flatMap((l) => l.channelIds));
+    const programs = this.guideData.programs;
+    const now = Date.now();
+    return channels.filter((c) => c.mapMode === 'auto' && (c.favorite || onList.has(c.id))
+      && !(c.guideId && (programs[c.guideId] || []).some((p) => p.end > now)));
+  }
+
+  // Steps 1 and 2 in fav-guides.js: the same channel's other feeds, then the guides already here.
+  favMatches(channels) {
+    const out = new Map();
+    const todo = this.favsWithoutGuide(channels);
+    if (!todo.length) return out;
+    const programs = this.guideData.programs;
+    const now = Date.now();
+    const ahead = (gid) => { const l = programs[gid] || []; return l.length && l[l.length - 1].end > now ? (l[l.length - 1].end - now) / 3600000 : 0; };
+    const todoIds = new Set(todo.map((c) => c.id));
+    // The guide's names, boiled down, are kept until the guide changes (thousands of them).
+    const gd = this.guideData;
+    if (!this.favIndex || this.favIndex.data !== gd) {
+      const index = new Map();
+      for (const g of gd.channels) {
+        const keys = [...(g.names || []).map((n) => favGuides.nameKey(n)), favGuides.nameKey(g.rawId || '', { fromId: true })];
+        const country = keys.map((k) => k.country).find(Boolean) || '';
+        for (const key of new Set(keys.map((k) => k.key).filter(Boolean))) {
+          if (!index.has(key)) index.set(key, []);
+          index.get(key).push({ guideId: g.id, country, why: `similar name in ${g.providerName || 'the guide'}` });
+        }
+      }
+      this.favIndex = { data: gd, index };
+    }
+    const siblings = new Map();
+    for (const c of channels) {
+      if (!c.guideId || todoIds.has(c.id)) continue;
+      const h = ahead(c.guideId);
+      if (!h) continue;
+      const k = favGuides.nameKey(c.name);
+      if (!k.key) continue;
+      if (!siblings.has(k.key)) siblings.set(k.key, []);
+      siblings.get(k.key).push({ guideId: c.guideId, hoursAhead: h, country: k.country, why: `same channel as ${c.name}` });
+    }
+    const fromGuide = (key) => (this.favIndex.index.get(key) || []).map((x) => ({ ...x, hoursAhead: ahead(x.guideId) })).filter((x) => x.hoursAhead > 0);
+    for (const c of todo) {
+      const k = favGuides.nameKey(c.name);
+      const hit = k.key && (favGuides.best(siblings.get(k.key), k.country) || favGuides.best(fromGuide(k.key), k.country));
+      if (hit) out.set(c.id, { guideId: hit.guideId, score: 90, reason: `favorite: ${hit.why}` });
+    }
+    return out;
+  }
+
+  // Step 3: looks for the favorites still without listings in the public guide files, at most every
+  // 3 days for a channel (sooner with force, the "Look again" button), and adds what it finds to
+  // the extra guide. Runs after each guide refresh; a refresh it causes finds nothing new to look for.
+  async findFavGuides({ force = false } = {}) {
+    if (this.findingFavGuides) return this.findingFavGuides;
+    this.findingFavGuides = (async () => {
+      const now = Date.now();
+      const favIds = new Set(this.channels.filter((c) => c.favorite).map((c) => c.id).concat(this.favLists.flatMap((l) => l.channelIds)));
+      const byId = new Map(this.channels.map((c) => [c.id, c]));
+      // What was found for a channel that's gone, no longer a favorite, or now set by hand, goes.
+      let found = this.store.read('favGuidesFound', []).filter((f) => favIds.has(f.channelId) && (byId.get(f.channelId) || {}).mapMode === 'auto');
+      const missing = this.favsWithoutGuide().filter((c) => !found.some((f) => f.channelId === c.id));
+      const searched = this.store.read('favGuidesSearched', {}); // channel id -> { key, at }
+      const wanted = missing.map((c) => ({ id: c.id, name: c.name, ...favGuides.nameKey(c.name) }))
+        .filter((w) => w.key && (force || !searched[w.id] || searched[w.id].key !== w.key || now - searched[w.id].at > 3 * 86400000));
+      const removed = new Set(this.store.read('extraGuidesRemoved', []));
+      const added = [];
+      if (wanted.length) {
+        let left = wanted;
+        for (const file of favGuides.CATALOG) {
+          if (!left.length) break;
+          if (removed.has(file.id)) continue; // you removed that guide in Settings
+          let list;
+          try { list = await favGuides.scanFile(file.url); } catch (e) { this.note(`favorites guide: ${file.name}: ${e.message}`); continue; }
+          const hits = favGuides.pickFrom(list, left, file.country);
+          for (const [id, hit] of hits) {
+            const w = left.find((x) => x.id === id);
+            const f = { fileId: file.id, channelId: id, guideId: hit.guideId, name: w.name };
+            found.push(f);
+            added.push(`${w.name} (${file.name})`);
+          }
+          left = left.filter((w) => !hits.has(w.id));
+        }
+        for (const w of wanted) searched[w.id] = { key: w.key, at: now };
+        this.store.write('favGuidesSearched', Object.fromEntries(Object.entries(searched).filter(([id]) => favIds.has(id))));
+      }
+      const before = JSON.stringify(this.store.read('favGuidesFound', []));
+      if (JSON.stringify(found) !== before) {
+        this.store.write('favGuidesFound', found);
+        this.syncExtraGuides({ refresh: true });
+      }
+      const still = this.favsWithoutGuide().filter((c) => !found.some((f) => f.channelId === c.id)).map((c) => c.name);
+      const status = { at: now, found: found.length, added, missing: still };
+      this.store.write('favGuidesStatus', status);
+      if (added.length) this.note(`favorites guide: found listings for ${added.join(', ')}`);
+      if (wanted.length && still.length) this.note(`favorites guide: no listings found for ${still.join(', ')}`);
+      this.changed('guides');
+      return status;
+    })().finally(() => { this.findingFavGuides = null; });
+    return this.findingFavGuides;
   }
 
   programsFor(channel) {
