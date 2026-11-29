@@ -502,31 +502,6 @@ const SettingsView = {
     rows.append(optionRow('Open', opens, at(opens, s.open), (v) => { cur.open = v; save(); }));
     rows.append(optionRow('Guide shows', shows, at(shows, s.list), (v) => { cur.list = v; save(); }));
     rows.firstChild.dataset.key = 'st-open'; rows.lastChild.dataset.key = 'st-list';
-    this.bootBox(pane);
-  },
-
-  // Fire TV: open GarysTV when the Fire TV starts up (firetv/ BootReceiver), instead of the Fire TV home.
-  bootBox(pane) {
-    const android = window.GTVAndroid && GTVAndroid.setStartOnBoot;
-    const vega = !window.GTVAndroid && !!window.ReactNativeWebView;
-    if (!android && !vega) return;
-    if (vega) {
-      pane.insertAdjacentHTML('beforeend', `<div class="box"><h3>When this Fire TV turns on</h3>
-        <div class="s">This Fire TV (a Vega model) doesn't let apps open by themselves when it starts, so it always starts on the Fire TV home. Open GarysTV from there.</div></div>`);
-      return;
-    }
-    const paint = (opened) => {
-      const box = $('#bootBox', pane);
-      if (!box) return;
-      const on = GTVAndroid.startOnBoot(), need = GTVAndroid.startOnBootState() === 'overlay';
-      box.innerHTML = `<h3>When this Fire TV turns on</h3>
-        <label class="check nav" data-key="st-boot"><input type="checkbox" id="bootOn" ${on ? 'checked' : ''}> Open GarysTV when this Fire TV starts up</label>
-        <div class="s">Works after a full start (unplugged, restarted, or after an update). Waking from sleep goes back to whatever was on screen.</div>
-        ${on && need ? `<div class="s" style="color:var(--yellow)">${opened ? 'Turn on "Display over other apps" for GarysTV on the screen that opened, then come back.' : 'This Fire TV also needs GarysTV allowed to "display over other apps" for this, and it has no screen to allow it here, so it may still start on the Fire TV home.'}</div>` : ''}`;
-      $('#bootOn', box).onchange = (e) => { const o = GTVAndroid.setStartOnBoot(e.target.checked); paint(o); Nav.restore('st-boot'); };
-    };
-    pane.insertAdjacentHTML('beforeend', '<div class="box" id="bootBox"></div>');
-    paint(false);
   },
 
   // ---------- recording ----------

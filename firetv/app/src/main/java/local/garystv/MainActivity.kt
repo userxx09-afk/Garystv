@@ -218,26 +218,6 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun appVersion(): String = "${packageManager.getPackageInfo(packageName, 0).versionName} (build ${installedCode()})"
 
-        // Settings > When it starts: open GarysTV when the Fire TV starts up (BootReceiver).
-        @JavascriptInterface
-        fun startOnBoot(): Boolean = StartOnBoot.isOn(this@MainActivity)
-
-        // "ok", or "overlay" when this Fire TV (Android 10+) also needs "display over other apps" for it.
-        @JavascriptInterface
-        fun startOnBootState(): String =
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !Settings.canDrawOverlays(this@MainActivity)) "overlay" else "ok"
-
-        // Turning it on asks for "display over other apps" where it's needed. -> whether that screen opened.
-        @JavascriptInterface
-        fun setStartOnBoot(on: Boolean): Boolean {
-            StartOnBoot.set(this@MainActivity, on)
-            if (!on || startOnBootState() == "ok") return false
-            return try {
-                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-                true
-            } catch (_: Exception) { false } // Fire TV has no such screen
-        }
-
         @JavascriptInterface
         fun checkUpdate() { checkForUpdate() }
 
