@@ -405,3 +405,8 @@ input[type=checkbox].nav.focus { outline: 3px solid var(--focus-bg); outline-off
 .rec-info .rec-h { color: var(--red, #e5484d); font-weight: 700; }
 .rec-info .rec-line { color: #c4d1e6; line-height: 1.35; }
 .rec-info .rec-st { color: var(--yellow, #f5c451); }
+/* My Recordings details: TMDb's poster and rating (DvrView.addTmdb) */
+.tm-info:not(:empty) { display: flex; gap: 1rem; align-items: flex-start; border-top: 1px solid var(--line); padding-top: .6rem; margin-top: .4rem; }
+.tm-info img { width: 7rem; border-radius: .4rem; flex: none; aspect-ratio: 2 / 3; object-fit: cover; }
+.tm-info > div { display: flex; flex-direction: column; gap: .4rem; min-width: 0; }
+.tm-info .tm-t { color: var(--muted); }

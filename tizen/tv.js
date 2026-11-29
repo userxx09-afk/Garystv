@@ -129,6 +129,24 @@
   }
   window.addEventListener('keyup', okHold, true);
 
+  // Vega: hold ← to go to the top of the list (app.js does it from key repeats; the Vega WebView
+  // may not repeat a held key, so here it's ← still down after a moment). Not while watching (← rewinds).
+  const left = { timer: null };
+  if (isVega) {
+    window.addEventListener('keydown', (e) => {
+      if (e.keyCode !== 37 || e.repeat || connect.open || watching()) return;
+      const a = document.activeElement;
+      if (a && ['INPUT', 'SELECT', 'TEXTAREA'].includes(a.tagName)) return;
+      clearTimeout(left.timer);
+      left.timer = sawKeyUp ? setTimeout(() => { if (typeof App !== 'undefined' && App.toTop) App.toTop(); }, 700) : null;
+    }, true);
+    window.addEventListener('keyup', (e) => {
+      if (e.keyCode !== 37) return;
+      clearTimeout(left.timer);
+      if (!sawKeyUp) { sawKeyUp = true; try { localStorage.setItem(UPS, '1'); } catch (_) { /* private mode */ } }
+    }, true);
+  }
+
   function onRemote(e) {
     if (!e.isTrusted && !e.gtvRemote) return; // our own re-sent key (gtvRemote: a simulated remote press, for testing)
     if (connect.open) {

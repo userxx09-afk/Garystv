@@ -37,6 +37,7 @@ fs.copyFileSync(require.resolve('mpegts.js/dist/mpegts.js', { paths: [root] }), 
 }
 for (const f of ['tv.js', 'tv.css']) fs.copyFileSync(path.join(tv, f), path.join(www, f));
 
+const version = process.env.GTV_VERSION || '0.2.0';
 let html = fs.readFileSync(path.join(ui, 'index.html'), 'utf8');
 html = html
   .replace('src="/lib/mpegts.js"', 'src="lib/mpegts.js"')
@@ -44,7 +45,7 @@ html = html
   // Lay the screens out 1920 wide, like the other TV apps.
   .replace('<meta name="viewport" content="width=device-width, initial-scale=1">', '<meta name="viewport" content="width=1920">')
   .replace('<link rel="stylesheet" href="styles.css">', '<link rel="stylesheet" href="styles.css">\n  <link rel="stylesheet" href="tv.css">')
-  .replace('<script src="lib/mpegts.js"></script>', '<script src="tv.js"></script>\n  <script src="lib/mpegts.js"></script>');
+  .replace('<script src="lib/mpegts.js"></script>', `<script>window.GTV_APP_VERSION = ${JSON.stringify(version)};</script>\n  <script src="tv.js"></script>\n  <script src="lib/mpegts.js"></script>`);
 if (!html.includes('tv.js') || !html.includes('width=1920') || /(src|href)="\//.test(html)) throw new Error('index.html changed shape; update vega/build.js');
 fs.writeFileSync(path.join(www, 'index.html'), html);
 
@@ -81,7 +82,6 @@ fs.mkdirSync(path.join(app, 'assets', 'image'), { recursive: true });
 fs.copyFileSync(path.join(ui, 'icon.png'), path.join(app, 'assets', 'image', 'garystv_icon.png'));
 
 // ---------- manifest: name, version, plain-http to the home server, video/audio/keyboard ----------
-const version = process.env.GTV_VERSION || '0.2.0';
 let m = fs.readFileSync(path.join(app, 'manifest.toml'), 'utf8');
 m = m.replace(/^(\s*title\s*=\s*)".*"/m, '$1"GarysTV"');
 if (/^\s*version\s*=/m.test(m)) m = m.replace(/^(\s*version\s*=\s*)".*"/m, `$1"${version}"`);
