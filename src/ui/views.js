@@ -907,7 +907,7 @@ const SearchView = {
     if (kind === 'channels') {
       return list.map((c) => ({
         key: `c-${c.id}`,
-        html: `<div class="main"><div class="t">${c.logo ? `<img class="slogo" src="${esc(c.logo)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}${esc(c.number)} ${esc(c.name)}</div><div class="s">${esc(c.group || 'Channel')}</div></div><div class="m">Watch</div>`,
+        html: `<div class="main"><div class="t">${c.logo ? `<img class="slogo" src="${esc(pic(c.logo))}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}${esc(c.number)} ${esc(c.name)}</div><div class="s">${esc(c.group || 'Channel')}</div></div><div class="m">Watch</div>`,
         open: () => Player.play('live', c.id),
         more: [...App.channelFavItems(c), ...App.numberItem(c, async (n) => { c.number = n; await App.loadAll(); App.render(); }), ...App.guideItem(c, async () => { await App.loadAll(); App.render(); }), ...App.recordItems(c, null), { label: '▦ Find it in the Guide', run: () => { GuideView.filter = null; GuideView.setList(null, c.id); App.go('guide'); } }],
       }));
@@ -938,7 +938,7 @@ const SearchView = {
     const lib = kind === 'movies' ? MoviesView : ShowsView;
     return list.map((v) => ({
       key: `${kind[0]}-${v.id}`,
-      html: `${v.poster ? `<img class="sposter" src="${esc(v.poster)}" alt="" loading="lazy" onerror="this.remove()">` : ''}<div class="main"><div class="t">${esc(v.name)}</div>
+      html: `${v.poster ? `<img class="sposter" src="${esc(pic(v.poster))}" alt="" loading="lazy" onerror="this.remove()">` : ''}<div class="main"><div class="t">${esc(v.name)}</div>
         <div class="s">${esc([kind === 'movies' ? 'Movie' : 'Show', v.year, v.rating ? `★ ${v.rating}` : ''].filter(Boolean).join(' · '))}</div></div><div class="m">${kind === 'movies' ? 'Watch' : 'Episodes'}</div>`,
       open: () => lib.open(v),
       more: [lib.favItem(v)],

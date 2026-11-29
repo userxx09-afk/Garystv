@@ -24,7 +24,7 @@ const Teams = {
   tops() { const on = App.state.settings.sportsTop25 || []; return this.TOP25.filter(([l]) => on.includes(l)); },
 
   cards(games) {
-    const logo = (t) => (t.logo ? `<img src="${esc(t.logo)}" alt="" onerror="this.remove()">` : '');
+    const logo = (t) => (t.logo ? `<img src="${esc(pic(t.logo))}" alt="" onerror="this.remove()">` : '');
     return games.map((g) => `
         <div class="card nav team-card" data-key="g-${esc(g.id)}" data-game="${esc(g.id)}">
           <div class="t">${g.state === 'in' ? '<span class="dot pulse"></span>' : ''}${logo(g.away)}${esc(this.title(g))}${logo(g.home)}</div>
@@ -133,7 +133,7 @@ const Teams = {
     pane.innerHTML = `
       <div class="box"><h3>My Teams</h3>
         <div class="s">Home shows your teams' next games and which of your channels has each one: from the guide listings, and from the TV network the game is on (schedules from ESPN).</div>
-        <div id="mine">${mine.length ? mine.map((t, i) => `<div class="row">${t.logo ? `<img class="team-logo" src="${esc(t.logo)}" alt="" onerror="this.remove()">` : ''}<b>${esc(t.name)}</b> <span class="s">${esc((leagues.find((l) => l.id === t.league) || {}).label || t.league)}</span>
+        <div id="mine">${mine.length ? mine.map((t, i) => `<div class="row">${t.logo ? `<img class="team-logo" src="${esc(pic(t.logo))}" alt="" onerror="this.remove()">` : ''}<b>${esc(t.name)}</b> <span class="s">${esc((leagues.find((l) => l.id === t.league) || {}).label || t.league)}</span>
           <span class="btn nav" data-key="rm-${i}" data-rm="${i}">Remove</span></div>`).join('') : '<div class="s">No teams yet. Pick a league below, then a team.</div>'}</div></div>
       <div class="box"><h3>Top 25</h3>
         <div class="s">Adds a row to Home with every game that has a ranked team, with the same times and likely channels.</div>
@@ -183,7 +183,7 @@ const Teams = {
     const list = matching.slice(0, this.shown);
     box.innerHTML = list.length ? list.map((x, i) => {
       const have = mine.some((m) => m.league === x.league && m.id === x.id);
-      return `<span class="btn nav ${have ? 'on' : ''}" data-key="tm-${esc(x.league)}-${esc(x.id)}" data-teamadd="${i}">${x.logo ? `<img class="team-logo" src="${esc(x.logo)}" alt="" onerror="this.remove()">` : ''}${have ? '✓ ' : ''}${esc(x.name)}</span>`;
+      return `<span class="btn nav ${have ? 'on' : ''}" data-key="tm-${esc(x.league)}-${esc(x.id)}" data-teamadd="${i}">${x.logo ? `<img class="team-logo" src="${esc(pic(x.logo))}" alt="" onerror="this.remove()">` : ''}${have ? '✓ ' : ''}${esc(x.name)}</span>`;
     }).join('') + (matching.length > list.length ? `<span class="btn nav" data-key="tm-more" id="teamMore">More (${matching.length - list.length} left)</span>` : '')
       : '<div class="s">No team matches.</div>';
     const more = $('#teamMore', box);

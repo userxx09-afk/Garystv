@@ -113,3 +113,25 @@ test('The closest TMDb result wins, and an old "nothing found" is asked again', 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('A list is looked up in the background and its answers are ready to peek at', async () => {
+  const calls = [];
+  const { server } = await fakeTmdb(calls);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gtv-tmdb-'));
+  const settings = { tmdbKey: 'good-v3' };
+  const prefetched = [];
+  const core = { store: new Store(dir), get settings() { return settings; }, images: { prefetch: (u) => prefetched.push(...u) } };
+  const tmdb = new Tmdb(core, { api: `http://127.0.0.1:${server.address().port}` });
+  try {
+    assert.equal(tmdb.peek('movies', 'The Matrix (1999)'), null);
+    tmdb.warm('movies', [{ name: 'EN - The Matrix (1999) [4K]' }, { name: 'The Matrix', year: '1999' }, { name: 'Nothing Here' }]);
+    for (let i = 0; i < 100 && (tmdb.warming || tmdb.warmQueue.length); i++) await new Promise((r) => setTimeout(r, 20));
+    const t = tmdb.peek('movies', 'The Matrix (1999)');
+    assert.equal(t && t.status, 'found');
+    assert.equal(t.overview, 'A hacker learns the truth.');
+    assert.ok(prefetched.some((u) => u.endsWith('/m.jpg')), 'its poster goes to the picture store');
+    const n = calls.length;
+    tmdb.warm('movies', [{ name: 'The Matrix', year: '1999' }]);
+    assert.equal(calls.length, n, 'already known: not asked again');
+  } finally { clearTimeout(tmdb.saveTimer); server.close(); }
+});

@@ -18,6 +18,7 @@ const hdhomerun = require('./sources/hdhomerun');
 const sourceTypes = require('./sources');
 const { Vod } = require('./vod');
 const { Tmdb } = require('./tmdb');
+const { Images } = require('./images');
 const { ToolInstaller } = require('./installer');
 const { Auth } = require('./auth');
 const { Peers } = require('./peers');
@@ -323,6 +324,21 @@ function createServer(core) {
   const arlo = core.arlo = new Arlo(core, broadcast);
   const vod = core.vod = new Vod(core);
   const tmdb = core.tmdb = new Tmdb(core);
+  const images = core.images = new Images(path.join(core.store.dir, 'images'));
+  // Movies and shows as the TVs get them: what TMDb already told this server filled in (a
+  // poster the provider didn't have, the rating, the year), and the rest of the list looked
+  // up in the background with its posters, so every TV app has the same details ready.
+  const withDetails = (kind, list) => {
+    if (!Array.isArray(list)) return list;
+    const out = list.map((v) => {
+      const t = tmdb.peek(kind, v.lookup || v.name, v.year);
+      return t && t.status === 'found' ? { ...v, poster: v.poster || t.poster, rating: v.rating || t.rating, year: v.year || t.year } : v;
+    });
+    tmdb.warm(kind, out.slice(0, 300).map((v) => ({ name: v.lookup || v.name, year: v.year })));
+    images.prefetch(out.slice(0, 120).map((v) => v.poster));
+    return out;
+  };
+  const kindOf = (id) => (String(id).startsWith('s~') ? 'shows' : 'movies');
   const sports = core.sports = new Sports(core); // My Teams (Settings, Home)
   core.on('changed', (what) => { if (what === 'sources') vod.cache.clear(); }); // new login or server: read the library again
 
@@ -330,7 +346,7 @@ function createServer(core) {
     ['GET', '/api/ping', () => ({ app: 'GarysTV', name: require('os').hostname(), platform: process.platform, addresses: lanAddresses() })], // TV app looks for this when searching the network
     ['GET', '/api/state', () => ({
       // The TMDb key itself stays on the server; screens only learn whether there is one.
-      settings: { ...core.settings, tmdbKey: undefined, tmdbKeyFrom: tmdb.keySource(), alexaKey: undefined }, types: core.describeTypes(), sources: core.sources, guides: core.guides,
+      settings: { ...core.settings, tmdbKey: undefined, tmdbKeyFrom: tmdb.keySource(), alexaKey: undefined }, images: true, types: core.describeTypes(), sources: core.sources, guides: core.guides,
       // Not the stream addresses: the screens play through /stream, and IPTV ones hold the login.
       channels: core.channels.map(({ streamUrl, catchupUrl, ...c }) => c), // both hold the IPTV login
       guideChannels: core.guideData.channels.map(({ id, names, number, providerName }) => ({ id, names, number, providerName })),
@@ -356,22 +372,34 @@ function createServer(core) {
     ['DELETE', '/api/favlists/:id', (q, b, p) => core.removeFavList(p.id)],
     ['POST', '/api/favlists/:id/toggle', (q, b, p) => core.toggleFavChannel(p.id, String(b.channelId || ''), b.on)],
     // Movies and shows from IPTV providers (core/vod.js). kind: movies | shows
-    ['GET', '/api/vod', () => ({ providers: vod.providers().length, continue: vod.continueList(), favorites: vod.favoriteList() })],
+    ['GET', '/api/vod', () => {
+      const fav = vod.favoriteList();
+      tmdb.warm('movies', fav.filter((f) => kindOf(f.id) === 'movies'));
+      tmdb.warm('shows', fav.filter((f) => kindOf(f.id) === 'shows'));
+      const cont = vod.continueList();
+      images.prefetch([...fav, ...cont].map((v) => v.poster));
+      return { providers: vod.providers().length, continue: cont, favorites: fav };
+    }],
     ['PUT', '/api/vod/favorite/:id', (q, b, p) => vod.setFavorite(decodeURIComponent(p.id), b.on !== false, b.item)],
-    ['GET', '/api/vod/search', (q) => Promise.all(['movies', 'shows'].map((k) => vod.search(k, q.q))).then(([movies, shows]) => ({ movies, shows }))],
+    ['GET', '/api/vod/search', (q) => Promise.all(['movies', 'shows'].map((k) => vod.search(k, q.q))).then(([movies, shows]) => ({ movies: withDetails('movies', movies), shows: withDetails('shows', shows) }))],
     ['GET', '/api/vod/movie/:id', (q, b, p) => vod.movie(decodeURIComponent(p.id))],
     ['GET', '/api/vod/show/:id', (q, b, p) => vod.show(decodeURIComponent(p.id))],
-    ['GET', '/api/tmdb', (q) => tmdb.lookup(q.kind, q.name, q.year)],
+    ['GET', '/api/tmdb', (q) => tmdb.lookup(q.kind, q.name, q.year).then((t) => { if (t.poster) images.prefetch([t.poster]); return t; })],
     ['POST', '/api/tmdb/clear', () => tmdb.clearCache()],
+    ['GET', '/api/images', () => images.stats()],
+    ['POST', '/api/images/clear', () => images.clear()],
     ['PUT', '/api/vod/progress/:id', (q, b, p) => vod.saveProgress(decodeURIComponent(p.id), b)],
     ['PUT', '/api/vod/watched/:id', (q, b, p) => vod.markWatched(decodeURIComponent(p.id), String(b.showId || ''), b.on !== false)],
     ['GET', '/api/vod/:kind/categories', (q, b, p) => vod.categories(p.kind)],
-    ['GET', '/api/vod/:kind/category/:id', (q, b, p) => vod.items(p.kind, decodeURIComponent(p.id))],
+    ['GET', '/api/vod/:kind/category/:id', (q, b, p) => vod.items(p.kind, decodeURIComponent(p.id)).then((l) => withDetails(p.kind, l))],
     // With ids or start/count, part of it ({ total, rows }); without, all of it (older TV apps).
     ['GET', '/api/guide', (q) => {
       const from = +q.from || Date.now(), to = +q.to || Date.now() + 3 * 3600000;
-      if (q.ids == null && q.start == null && q.count == null) return core.getGuide(from, to);
-      return core.guidePage(from, to, q.ids != null ? { ids: String(q.ids).split(',').filter(Boolean) } : { start: +q.start || 0, count: +q.count || 500 });
+      const g = q.ids == null && q.start == null && q.count == null ? core.getGuide(from, to)
+        : core.guidePage(from, to, q.ids != null ? { ids: String(q.ids).split(',').filter(Boolean) } : { start: +q.start || 0, count: +q.count || 500 });
+      const rows = Array.isArray(g) ? g : g && (g.rows || g.channels);
+      if (Array.isArray(rows)) images.prefetch(rows.map((r) => r.logo)); // channel logos, kept here for every TV
+      return g;
     }],
     ['GET', '/api/schedule', () => core.getSchedule()],
     ['GET', '/api/recordings', (q, b, p, req) => (req.who.peer ? core.getRecordings() : sharing.withShared(core.getRecordings()))],
@@ -508,7 +536,7 @@ function createServer(core) {
       if (!who.ok) {
         // The screens' own files aren't secret; the start page becomes the sign-in page.
         if (['/', '/index.html'].includes(url.pathname)) return fs.readFile(path.join(UI_DIR, 'login.html'), (err, data) => { res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-store' }); res.end(data); });
-        if (url.pathname.startsWith('/api/') || /^\/(events|stream|direct|timeshift|peer|arlo|captions)\b/.test(url.pathname)) return send(res, 401, { error: 'Sign in first.', login: true });
+        if (url.pathname.startsWith('/api/') || /^\/(events|stream|direct|timeshift|peer|arlo|captions|img)\b/.test(url.pathname)) return send(res, 401, { error: 'Sign in first.', login: true });
       }
     }
     const caller = who.home ? checkCaller(req) : { ok: true };
@@ -534,6 +562,17 @@ function createServer(core) {
         clients.add(res);
         req.on('close', () => clients.delete(res));
         return;
+      }
+      // A poster, logo or guide picture, from this server's picture store (core/images.js).
+      if (url.pathname === '/img') {
+        try {
+          const pic = await images.get(String(q.u || ''));
+          return fs.readFile(pic.file, (err, data) => {
+            if (err) return send(res, 404, { error: 'Not found' });
+            res.writeHead(200, { 'Content-Type': pic.type, 'Cache-Control': 'max-age=2592000', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'" });
+            res.end(data);
+          });
+        } catch (_) { return send(res, 404, { error: 'Picture not available' }); }
       }
       // A motion clip for the pop-up, as pictures (core/arlo.js).
       if (url.pathname === '/arlo/view') return arlo.view(req, res, q.src, q.big === '1');
