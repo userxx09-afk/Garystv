@@ -352,6 +352,7 @@ function libraryView(kind) {
         const dc = App.downloadChoice(fv.id);
         items.push({ label: dc.label.replace(/ {2}/, ' '), run: () => App.downloadPicked(dc.value, fv.id, { title: fv.name, year: fv.year || '', poster: fv.poster || '' }) });
       }
+      if (fv && !movies) items.push({ label: '⤓ Download the whole series (every season)', run: () => this.downloadShow(fv) });
       if (c) {
         items.push(c.next ? { label: `▶ Play ${c.subtitle || 'next episode'}`, run: () => Player.play('vod', c.id, { item: c }), cls: 'primary' }
           : { label: `▶ Resume from ${fmt.clock(c.position)}`, run: () => Player.play('vod', c.id, { offset: c.position, item: c }), cls: 'primary' });
@@ -373,8 +374,8 @@ function libraryView(kind) {
       }
       if (this.show) {
         const sh = this.show, picked = (d.season && sh.seasons.find((x) => x.season === +d.season)) || sh.seasons.find((x) => x.season === this.season);
-        if (picked && picked.episodes.length) items.push({ label: `⤓ Download Season ${picked.season}`, run: () => this.downloadSeason(picked) });
-        if (sh.seasons.filter((x) => x.episodes.length).length > 1) items.push({ label: '⤓ Download all seasons', run: () => this.downloadAll() });
+        if (picked && picked.episodes.length) items.push({ label: `⤓ Download Season ${picked.season} (all ${picked.episodes.length} episodes)`, run: () => this.downloadSeason(picked) });
+        if (sh.seasons.filter((x) => x.episodes.length).length > 1) items.push({ label: '⤓ Download the whole series (every season)', run: () => this.downloadAll() });
       }
       if (this.show) items.push(this.favItem({ id: this.show.id, name: this.show.name, poster: this.show.poster, year: this.show.year }), { label: `‹ All ${this.title.toLowerCase()}`, run: () => this.closeShow() });
       items.push({ label: `⌕ Search ${this.title.toLowerCase()}`, run: () => { SearchView.kind = kind; App.go('search'); } });
