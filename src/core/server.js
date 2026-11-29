@@ -334,7 +334,7 @@ function createServer(core) {
       // Not the stream addresses: the screens play through /stream, and IPTV ones hold the login.
       channels: core.channels.map(({ streamUrl, catchupUrl, ...c }) => c), // both hold the IPTV login
       guideChannels: core.guideData.channels.map(({ id, names, number, providerName }) => ({ id, names, number, providerName })),
-      rules: core.rules, status: { ...core.status(), tools: tools.status(), platform: process.platform, version: VERSION, name: require('os').hostname() }, favLists: core.favLists,
+      favGuides: core.store.read('favGuidesStatus', null), rules: core.rules, status: { ...core.status(), tools: tools.status(), platform: process.platform, version: VERSION, name: require('os').hostname() }, favLists: core.favLists,
     })],
     // Linked GarysTVs at other locations (peers.js).
     ['GET', '/api/peers', (q, b, p, req) => ({ ...peers.overview(), home: !!req.who.home })],
@@ -400,6 +400,7 @@ function createServer(core) {
     ['PUT', '/api/guides/:id', (q, b, p) => { core.updateGuide(p.id, b); if (b.config) core.refreshSoon(); }],
     ['DELETE', '/api/guides/:id', (q, b, p) => core.removeGuide(p.id)],
     ['POST', '/api/guides/refresh', () => core.refreshGuides()],
+    ['POST', '/api/guides/favorites', () => core.findFavGuides({ force: true })], // Settings > Guide: look again for favorites' listings
     ['POST', '/api/rules', (q, b) => core.addRule(b)],
     ['PUT', '/api/rules/:id', (q, b, p) => core.updateRule(p.id, b)],
     ['DELETE', '/api/rules/:id', (q, b, p) => core.removeRule(p.id)],
