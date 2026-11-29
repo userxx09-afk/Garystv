@@ -142,7 +142,7 @@ test('With no key, a linked GarysTV looks titles up, and a linked one never pass
   const peer = { id: 'abc123', name: 'FM' };
   const core = {
     store: new Store(dir), settings: {},
-    peers: { list: [peer], call: async (p, m, u) => { asked.push(u); return { status: 'found', title: 'The Matrix', year: '1999', overview: 'A hacker.', poster: 'https://image.tmdb.org/t/p/w342/m.jpg', at: 1, v: 2 }; } },
+    peers: { list: [peer], call: async (p, m, u) => { assert.match(u, /hop=1/); asked.push(u); return { status: 'found', title: 'The Matrix', year: '1999', overview: 'A hacker.', poster: 'https://image.tmdb.org/t/p/w342/m.jpg', at: 1, v: 2 }; } },
   };
   const tmdb = new Tmdb(core);
   try {
@@ -203,13 +203,13 @@ test('Where to stream, with no key here: asked of a linked GarysTV, never passed
   const asked = [];
   const core = {
     store: new Store(dir), settings: {},
-    peers: { list: [{ id: 'abc', name: 'FM' }], call: async (p, m, u) => { asked.push(u); return { status: 'found', services: [{ name: 'Netflix', type: 'sub', logo: '' }], link: '', at: 1, v: 2 }; } },
+    peers: { list: [{ id: 'abc', name: 'FM' }], call: async (p, m, u) => { assert.match(u, /hop=1/); asked.push(u); return { status: 'found', services: [{ name: 'Netflix', type: 'sub', logo: '' }], link: '', at: 1, v: 2 }; } },
   };
   const tmdb = new Tmdb(core);
   try {
     const w = await tmdb.watch('movies', 603);
     assert.deepEqual(w.services.map((s) => s.name), ['Netflix']);
-    assert.deepEqual(asked, ['/api/tmdb/watch?kind=movies&id=603']);
+    assert.deepEqual(asked, ['/api/tmdb/watch?kind=movies&id=603&hop=1']);
     await tmdb.watch('movies', 603);
     assert.equal(asked.length, 1, 'kept here');
     assert.equal((await tmdb.watch('movies', 604, { local: true })).status, 'nokey');
