@@ -682,7 +682,7 @@ const SettingsView = {
     pane.innerHTML = `
       <div class="box"><h3>Movie &amp; show info (TMDb)</h3>
         <div class="s">Movies and Shows can show a poster, rating and synopsis from The Movie Database. It needs a free TMDb key: make an account at themoviedb.org, then Settings &gt; API. Either the short "API Key" or the long "Read Access Token" works.</div>
-        <div>${from === 'settings' ? '✅ A key is saved.' : from === 'secrets' ? "✅ Using the key from the server's secrets file." : '⚠️ No key yet, so Movies and Shows only show what your IPTV provider lists.'}</div>
+        <div>${from === 'settings' ? '✅ A key is saved.' : from === 'secrets' ? "✅ Using the key from the server's secrets file." : from === 'linked' ? '✅ No key here, so a linked GarysTV (Other locations) looks titles up with its key.' : '⚠️ No key yet, so Movies and Shows only show what your IPTV provider lists.'}</div>
         <div class="field"><label>${from ? 'Replace the key' : 'TMDb key'}</label><input id="tmdbKey" type="password" autocomplete="off" class="nav" placeholder="Paste the key here"></div>
         <div class="actions"><div class="btn nav primary" id="tmdbSave">Save key</div>${from === 'settings' ? '<div class="btn nav danger" id="tmdbDel">Remove key</div>' : ''}<div class="btn nav" id="tmdbClear">Clear saved info</div></div>
         <div class="s" style="font-size:.85rem">This product uses the TMDb API but is not endorsed or certified by TMDb. Free for personal, non-commercial use.</div></div>`;

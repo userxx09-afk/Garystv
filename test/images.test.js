@@ -42,3 +42,19 @@ test('Pictures are downloaded once, kept, and refused when not pictures', async 
     assert.ok(img.have(`${base}/p.png`));
   } finally { server.close(); }
 });
+
+test('Big posters are made smaller for the TVs (when ffmpeg is here)', async (t) => {
+  const { execFileSync } = require('child_process');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gtv-big-'));
+  const big = path.join(tmp, 'big.jpg');
+  try { execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1600x2400', '-frames:v', '1', '-q:v', '1', big]); } catch (_) { t.skip('no ffmpeg'); return; }
+  const data = fs.readFileSync(big);
+  const server = http.createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'image/jpeg' }); res.end(data); });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const img = new Images(path.join(tmp, 'store'), { ffmpeg: () => 'ffmpeg' });
+    const p = await img.get(`http://127.0.0.1:${server.address().port}/big.jpg`);
+    assert.equal(p.type, 'image/jpeg');
+    assert.ok(fs.statSync(p.file).size < data.length / 2);
+  } finally { server.close(); }
+});

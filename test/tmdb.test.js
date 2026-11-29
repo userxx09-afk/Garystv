@@ -136,6 +136,27 @@ test('A list is looked up in the background and its answers are ready to peek at
   } finally { clearTimeout(tmdb.saveTimer); server.close(); }
 });
 
+test('With no key, a linked GarysTV looks titles up, and a linked one never passes it on', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gtv-tmdb-'));
+  const asked = [];
+  const peer = { id: 'abc123', name: 'FM' };
+  const core = {
+    store: new Store(dir), settings: {},
+    peers: { list: [peer], call: async (p, m, u) => { asked.push(u); return { status: 'found', title: 'The Matrix', year: '1999', overview: 'A hacker.', poster: 'https://image.tmdb.org/t/p/w342/m.jpg', at: 1, v: 2 }; } },
+  };
+  const tmdb = new Tmdb(core);
+  try {
+    assert.equal(tmdb.keySource(), 'linked');
+    const t = await tmdb.lookup('movies', 'The Matrix', '1999');
+    assert.equal(t.status, 'found');
+    assert.equal(asked.length, 1);
+    await tmdb.lookup('movies', 'The Matrix', '1999');
+    assert.equal(asked.length, 1, 'kept here after the first answer');
+    assert.equal((await tmdb.lookup('movies', 'Other', '', { local: true })).status, 'nokey');
+    assert.equal(asked.length, 1);
+  } finally { clearTimeout(tmdb.saveTimer); }
+});
+
 test('Where to stream: one line per service, subscriptions first, no rent/buy', () => {
   const w = watchList({
     link: 'https://www.themoviedb.org/movie/603/watch?locale=US',
@@ -175,4 +196,22 @@ test('Where to stream is asked once and kept', async () => {
     settings.tmdbKey = '';
     assert.equal((await tmdb.watch('shows', 1396)).status, 'nokey');
   } finally { server.close(); clearTimeout(tmdb.saveTimer); }
+});
+
+test('Where to stream, with no key here: asked of a linked GarysTV, never passed on', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gtv-tmdb-'));
+  const asked = [];
+  const core = {
+    store: new Store(dir), settings: {},
+    peers: { list: [{ id: 'abc', name: 'FM' }], call: async (p, m, u) => { asked.push(u); return { status: 'found', services: [{ name: 'Netflix', type: 'sub', logo: '' }], link: '', at: 1, v: 2 }; } },
+  };
+  const tmdb = new Tmdb(core);
+  try {
+    const w = await tmdb.watch('movies', 603);
+    assert.deepEqual(w.services.map((s) => s.name), ['Netflix']);
+    assert.deepEqual(asked, ['/api/tmdb/watch?kind=movies&id=603']);
+    await tmdb.watch('movies', 603);
+    assert.equal(asked.length, 1, 'kept here');
+    assert.equal((await tmdb.watch('movies', 604, { local: true })).status, 'nokey');
+  } finally { clearTimeout(tmdb.saveTimer); }
 });
