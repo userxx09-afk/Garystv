@@ -215,3 +215,19 @@ test('Where to stream, with no key here: asked of a linked GarysTV, never passed
     assert.equal((await tmdb.watch('movies', 604, { local: true })).status, 'nokey');
   } finally { clearTimeout(tmdb.saveTimer); }
 });
+
+test('Names with special characters: the part before them, then the part after', async () => {
+  const { titleTries } = require('../src/core/tmdb');
+  assert.deepEqual(titleTries('Mission Impossible - Dead Reckoning', '').slice(0, 4), ['Mission Impossible - Dead Reckoning', 'Mission Impossible Dead Reckoning', 'Mission Impossible', 'Dead Reckoning']);
+  assert.ok(titleTries('Movie', '[US] (Top Gun) Movie').includes('Top Gun'));
+  assert.ok(titleTries('Weird', 'Weird | The Matrix').includes('The Matrix'));
+  const calls = [];
+  const { server } = await fakeTmdb(calls);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gtv-tmdb-'));
+  const core = { store: new Store(dir), settings: { tmdbKey: 'good-v3' } };
+  const tmdb = new Tmdb(core, { api: `http://127.0.0.1:${server.address().port}` });
+  try {
+    assert.equal((await tmdb.lookup('movies', 'Bonus Disc / The Matrix (1999)')).title, 'The Matrix', 'the part after');
+    assert.equal((await tmdb.lookup('movies', 'The Matrix: Fan Edit!! (1999)')).title, 'The Matrix', 'the part before');
+  } finally { clearTimeout(tmdb.saveTimer); server.close(); }
+});

@@ -93,8 +93,32 @@ function edits(a, b) { // Levenshtein distance
   return prev[b.length];
 }
 
+// What to ask TMDb, in order: the title as given, and with its symbols taken out; then, where the name has special characters
+// (":", " - ", "|", "/", "(", "[", "!", "?", ",", "+", "&"...), the part before them, then the part
+// after them; what was inside brackets; and the title
+// without a short leftover tag at the end ("Title NF").
+const SPLIT = /\s*(?::|\s[-–—|/+&]\s|[–—|/;!?,•·~*#]|\.\s)\s*/;
+function titleTries(title, raw) {
+  const ok = (t) => t && words(t).length && !/^(?:19|20)\d{2}$/.test(t.trim());
+  const tries = [title, title.replace(/[^\p{L}\p{N}'’\s]+/gu, ' ').replace(/\s+/g, ' ').trim()];
+  const parts = title.split(SPLIT).map((x) => x.trim()).filter(ok);
+  if (parts.length > 1) {
+    tries.push(parts[0], parts[parts.length - 1], title.slice(title.search(SPLIT)).replace(SPLIT, '').trim());
+  }
+  // "Extra | The Matrix": the provider name's other parts (parseTitle kept only the first).
+  for (const piece of String(raw || '').split(/[|┃│]/).slice(1)) tries.push(parseTitle(piece).title);
+  // "(The Matrix)", "[Dune]": bracket contents that are more than a year or a tag.
+  for (const m of String(raw || '').matchAll(/[([]\s*([^)\]]+?)\s*[)\]]/g)) {
+    const inside = parseTitle(m[1]).title;
+    if (ok(inside) && words(inside).join(' ').length > 3 && !parseTitle(m[1]).year) tries.push(inside);
+  }
+  const last = title.match(/^(.+?)\s+([A-Z0-9]{2,4})$/);
+  if (last) tries.push(last[1]);
+  return [...new Set(tries.filter(ok))].slice(0, 6);
+}
+
 const SURE = 0.7; // below this a result is a different title
-const MATCHER = 2; // bump when matching improves, so old "nothing found" answers are asked again
+const MATCHER = 3; // bump when matching improves, so old "nothing found" answers are asked again
 
 class Tmdb {
   constructor(core, { api = API } = {}) { this.core = core; this.api = api; this.pending = new Map(); this.warmQueue = []; this.warming = 0; this.warmKeys = new Set(); }
@@ -196,7 +220,7 @@ class Tmdb {
     const parsed = { title };
     // Several screens can ask for the same title at once; one request answers them all.
     if (!this.pending.has(id)) {
-      this.pending.set(id, this.search(kind, parsed.title, year).finally(() => this.pending.delete(id)));
+      this.pending.set(id, this.search(kind, parsed.title, year, rawName).finally(() => this.pending.delete(id)));
     }
     try {
       const info = await this.pending.get(id);
@@ -207,22 +231,18 @@ class Tmdb {
     }
   }
 
-  async search(kind, title, year) {
+  async search(kind, title, year, raw = '') {
     const tv = kind === 'shows';
     const path = tv ? '/search/tv' : '/search/movie';
     const yearKey = tv ? 'first_air_date_year' : 'year';
-    // Try the title as given, then shorter forms: "Title: Subtitle" / "Title - Extra",
-    // and without a short leftover tag at the end ("Title NF").
-    const tries = [title];
-    const head = title.split(/\s*(?::|\s-\s|–|—)\s*/)[0];
-    if (head && head !== title && words(head).length) tries.push(head);
-    const last = title.match(/^(.+?)\s+([A-Z0-9]{2,4})$/);
-    if (last && words(last[1]).length) tries.push(last[1]);
+    const tries = titleTries(title, raw);
     let best = null;
     for (const q of [...new Set(tries)]) {
       let r = await this.ask(path, { query: q, ...(year ? { [yearKey]: year } : {}) });
       if (year && !(r.results || []).length) r = await this.ask(path, { query: q }); // the provider's year is sometimes off
-      const pick = this.best(r.results || [], title, q, year, tv);
+      // A match on only part of the name counts for less, so the whole name wins when both match.
+      const part = words(q).join(' ') !== words(title).join(' ');
+      const pick = this.best(r.results || [], title, q, year, tv, part ? 0.15 : 0.05);
       if (pick && (!best || pick.score > best.score)) best = pick;
       if (best && best.score >= 0.9) break;
     }
@@ -242,11 +262,11 @@ class Tmdb {
   }
 
   // The result most like the title asked for (year breaks ties), if it's close enough.
-  best(results, title, query, year, tv) {
+  best(results, title, query, year, tv, pen = 0.05) {
     let top = null;
     results.slice(0, 10).forEach((m, i) => {
       const names = [tv ? m.name : m.title, tv ? m.original_name : m.original_title].filter(Boolean);
-      let score = Math.max(0, ...names.map((n) => Math.max(similarity(title, n), similarity(query, n) - 0.05)));
+      let score = Math.max(0, ...names.map((n) => Math.max(similarity(title, n), similarity(query, n) - pen)));
       const y = String((tv ? m.first_air_date : m.release_date) || '').slice(0, 4);
       if (year && y === year) score += 0.05;
       else if (year && y && Math.abs(y - year) > 1) score -= 0.05;
@@ -349,4 +369,4 @@ function watchList(region) {
   return { status: 'found', services: out, link: r.link || '' };
 }
 
-module.exports = { Tmdb, parseTitle, similarity, watchList };
+module.exports = { Tmdb, parseTitle, similarity, watchList, titleTries };
