@@ -135,3 +135,24 @@ test('A list is looked up in the background and its answers are ready to peek at
     assert.equal(calls.length, n, 'already known: not asked again');
   } finally { clearTimeout(tmdb.saveTimer); server.close(); }
 });
+
+test('With no key, a linked GarysTV looks titles up, and a linked one never passes it on', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gtv-tmdb-'));
+  const asked = [];
+  const peer = { id: 'abc123', name: 'FM' };
+  const core = {
+    store: new Store(dir), settings: {},
+    peers: { list: [peer], call: async (p, m, u) => { asked.push(u); return { status: 'found', title: 'The Matrix', year: '1999', overview: 'A hacker.', poster: 'https://image.tmdb.org/t/p/w342/m.jpg', at: 1, v: 2 }; } },
+  };
+  const tmdb = new Tmdb(core);
+  try {
+    assert.equal(tmdb.keySource(), 'linked');
+    const t = await tmdb.lookup('movies', 'The Matrix', '1999');
+    assert.equal(t.status, 'found');
+    assert.equal(asked.length, 1);
+    await tmdb.lookup('movies', 'The Matrix', '1999');
+    assert.equal(asked.length, 1, 'kept here after the first answer');
+    assert.equal((await tmdb.lookup('movies', 'Other', '', { local: true })).status, 'nokey');
+    assert.equal(asked.length, 1);
+  } finally { clearTimeout(tmdb.saveTimer); }
+});

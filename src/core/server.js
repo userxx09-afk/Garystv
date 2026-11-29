@@ -324,7 +324,28 @@ function createServer(core) {
   const arlo = core.arlo = new Arlo(core, broadcast);
   const vod = core.vod = new Vod(core);
   const tmdb = core.tmdb = new Tmdb(core);
-  const images = core.images = new Images(path.join(core.store.dir, 'images'));
+  const images = core.images = new Images(path.join(core.store.dir, 'images'), { ffmpeg: () => findFfmpeg(core.settings) });
+  // Every few hours, the first screenful of every Movies and Shows category is looked up and its
+  // posters kept, so a TV opening any category finds them already here. Gently: one category
+  // every few seconds, and only while the lookups and downloads have caught up.
+  const crawl = async () => {
+    for (const kind of ['movies', 'shows']) {
+      const cats = await vod.categories(kind).catch(() => []);
+      for (const c of cats) {
+        if (/adult|xxx|porn|18\s*\+/i.test(c.name)) continue;
+        while (tmdb.warmQueue.length > 100 || images.queue.length > 200) await new Promise((r) => setTimeout(r, 5000));
+        const list = await vod.items(kind, c.id).catch(() => null);
+        if (list) withDetails(kind, list.slice(0, 60));
+        await new Promise((r) => setTimeout(r, 4000));
+      }
+    }
+  };
+  let crawling = false;
+  const crawlSoon = () => { if (crawling || !vod.providers().length) return; crawling = true; crawl().catch(() => {}).finally(() => { crawling = false; }); };
+  if (!process.env.GTV_NO_CRAWL && !core.demo) {
+    setTimeout(crawlSoon, 3 * 60000).unref();
+    setInterval(crawlSoon, 12 * 3600000).unref();
+  }
   // Movies and shows as the TVs get them: what TMDb already told this server filled in (a
   // poster the provider didn't have, the rating, the year), and the rest of the list looked
   // up in the background with its posters, so every TV app has the same details ready.
@@ -384,7 +405,7 @@ function createServer(core) {
     ['GET', '/api/vod/search', (q) => Promise.all(['movies', 'shows'].map((k) => vod.search(k, q.q))).then(([movies, shows]) => ({ movies: withDetails('movies', movies), shows: withDetails('shows', shows) }))],
     ['GET', '/api/vod/movie/:id', (q, b, p) => vod.movie(decodeURIComponent(p.id))],
     ['GET', '/api/vod/show/:id', (q, b, p) => vod.show(decodeURIComponent(p.id))],
-    ['GET', '/api/tmdb', (q) => tmdb.lookup(q.kind, q.name, q.year).then((t) => { if (t.poster) images.prefetch([t.poster]); return t; })],
+    ['GET', '/api/tmdb', (q, b, p, req) => tmdb.lookup(q.kind, q.name, q.year, { local: !!req.who.peer }).then((t) => { if (t.poster) images.prefetch([t.poster]); return t; })],
     ['POST', '/api/tmdb/clear', () => tmdb.clearCache()],
     ['GET', '/api/images', () => images.stats()],
     ['POST', '/api/images/clear', () => images.clear()],

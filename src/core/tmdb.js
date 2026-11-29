@@ -99,7 +99,23 @@ class Tmdb {
 
   // The key typed in Settings wins over the secrets file.
   key() { return String(this.core.settings.tmdbKey || process.env.TMDB_KEY || '').trim(); }
-  keySource() { return this.core.settings.tmdbKey ? 'settings' : process.env.TMDB_KEY ? 'secrets' : null; }
+  keySource() { return this.core.settings.tmdbKey ? 'settings' : process.env.TMDB_KEY ? 'secrets' : this.lenders().length ? 'linked' : null; }
+
+  // No key here: a linked GarysTV (Settings > Other locations) looks titles up with its key, so
+  // the key never has to be typed or copied onto every server. The answers are kept here too.
+  lenders() { return this.key() ? [] : ((this.core.peers && this.core.peers.list) || []); }
+  async borrow(kind, rawName, rawYear) {
+    let last = { status: 'nokey' };
+    for (const p of this.lenders()) {
+      try {
+        const q = new URLSearchParams({ kind, name: rawName || '', year: rawYear || '' });
+        const t = await this.core.peers.call(p, 'GET', `/api/tmdb?${q}`, null, 15000);
+        if (t && (t.status === 'found' || t.status === 'none')) return t;
+        if (t && t.status === 'error') last = t;
+      } catch (e) { last = { status: 'error', error: `${p.name}: ${e.message}` }; }
+    }
+    return last;
+  }
 
   get cache() { return this.core.store.read('tmdbcache', {}); }
   clearCache() { clearTimeout(this.saveTimer); this.core.store.write('tmdbcache', {}); return { cleared: true }; }
@@ -135,7 +151,7 @@ class Tmdb {
   // Look these titles up in the background, two at a time, so the details are already here
   // when a TV gets to them. items: [{ name, year }]. Posters found go to the picture store.
   warm(kind, items) {
-    if (!this.key()) return;
+    if (!this.key() && !this.lenders().length) return;
     for (const it of items) {
       const k = this.idFor(kind, it.name, it.year);
       if (!k || this.warmKeys.has(k.id) || this.warmQueue.length >= WARM_MAX || this.peek(kind, it.name, it.year)) continue;
@@ -161,13 +177,20 @@ class Tmdb {
   }
 
   // kind: movies | shows. -> { status: found | none | nokey | error, ...info }
-  async lookup(kind, rawName, rawYear) {
-    if (!this.key()) return { status: 'nokey' };
+  // local: asked by a linked GarysTV, so not passed on again (two without keys would ask each other).
+  async lookup(kind, rawName, rawYear, { local = false } = {}) {
     const k = this.idFor(kind, rawName, rawYear);
+    if (!this.key() && (local || !this.lenders().length)) return { status: 'nokey' };
     if (!k) return { status: 'none' };
     const hit = this.peek(kind, rawName, rawYear);
     if (hit) return hit;
     const { id, title, year } = k;
+    if (!this.key()) {
+      if (!this.pending.has(id)) this.pending.set(id, this.borrow(kind, rawName, rawYear).finally(() => this.pending.delete(id)));
+      const t = await this.pending.get(id);
+      if (t.status === 'found' || t.status === 'none') { const { at, v, ...info } = t; this.remember(id, info); return info; }
+      return t;
+    }
     const parsed = { title };
     // Several screens can ask for the same title at once; one request answers them all.
     if (!this.pending.has(id)) {

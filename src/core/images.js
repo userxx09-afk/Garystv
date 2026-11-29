@@ -9,14 +9,18 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { spawn } = require('child_process');
 
 const MAX_BYTES = 600 * 1024 * 1024, MAX_ONE = 8 * 1024 * 1024;
+const SHRINK_OVER = 100 * 1024, WIDTH = 400; // posters bigger than this are made smaller for the TVs
 const RETRY_FAILED = 6 * 3600000, AT_ONCE = 3, QUEUE_MAX = 3000;
 const TYPES = { jpg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', bmp: 'image/bmp' };
 
 class Images {
-  constructor(dir, { fetchImpl = fetch } = {}) {
+  // ffmpeg: a function giving ffmpeg's path (or null); used to shrink big pictures.
+  constructor(dir, { fetchImpl = fetch, ffmpeg = () => null } = {}) {
     this.dir = dir;
+    this.ffmpeg = ffmpeg;
     this.fetch = fetchImpl;
     this.pending = new Map(); // url -> Promise<file>
     this.failed = new Map(); // url -> when
@@ -54,10 +58,15 @@ class Images {
     try {
       const res = await this.fetch(url, { headers: { 'User-Agent': 'GarysTV', Accept: 'image/*' }, redirect: 'follow', signal: AbortSignal.timeout(15000) });
       if (!res.ok) throw new Error(`answered ${res.status}`);
-      const buf = Buffer.from(await res.arrayBuffer());
+      let buf = Buffer.from(await res.arrayBuffer());
       if (!buf.length || buf.length > MAX_ONE) throw new Error('wrong size');
-      const ext = sniff(buf) || fromType(res.headers.get('content-type'));
+      let ext = sniff(buf) || fromType(res.headers.get('content-type'));
       if (!ext) throw new Error('not a picture');
+      // Provider posters can be several hundred KB, slow on a TV's Wi-Fi: made 400 wide.
+      if (buf.length > SHRINK_OVER && ['jpg', 'png', 'webp', 'bmp'].includes(ext)) {
+        const small = await this.shrink(buf).catch(() => null);
+        if (small && small.length < buf.length && sniff(small) === 'jpg') { buf = small; ext = 'jpg'; }
+      }
       const file = path.join(this.dir, `${this.name(url)}.${ext}`);
       fs.writeFileSync(`${file}.tmp`, buf);
       fs.renameSync(`${file}.tmp`, file);
@@ -70,6 +79,22 @@ class Images {
       if (this.failed.size > 5000) this.failed.clear();
       throw e;
     }
+  }
+
+  shrink(buf) {
+    const ff = this.ffmpeg();
+    if (!ff) return Promise.resolve(null);
+    return new Promise((resolve, reject) => {
+      const proc = spawn(ff, ['-hide_banner', '-loglevel', 'error', '-nostdin', '-threads', '1', '-i', 'pipe:0',
+        '-vf', `scale='min(${WIDTH},iw)':-2`, '-frames:v', '1', '-q:v', '4', '-f', 'image2', '-c:v', 'mjpeg', 'pipe:1'], { windowsHide: true });
+      const out = [];
+      const t = setTimeout(() => proc.kill(), 15000);
+      proc.stdout.on('data', (d) => out.push(d));
+      proc.on('error', reject);
+      proc.on('close', (code) => { clearTimeout(t); code === 0 ? resolve(Buffer.concat(out)) : reject(new Error('ffmpeg failed')); });
+      proc.stdin.on('error', () => {});
+      proc.stdin.end(buf);
+    });
   }
 
   // Get these ahead of time, a few at a time, in the background.
