@@ -22,9 +22,10 @@ class Timeshift {
   // ffmpeg(): path to ffmpeg; input(channelId, session): Promise<ffmpeg input + video options>; dir(): buffer folder; minutes(): wanted length
   // claim(channelId, onBump): a plan for the stream (tuners.js; throws when none is free); unclaim(lease)
   // health: playback health (diagnostics.js), told how well each channel's stream keeps up
-  // backup(channelId, skip): a feed showing the same thing as channelId now, or null; switched(channelId, from, to): told when it's used
-  constructor({ ffmpeg, input, dir, minutes, note = () => {}, claim = () => null, unclaim = () => {}, health = null, backup = () => null, switched = () => {} }) {
-    Object.assign(this, { ffmpeg, input, dir, minutes, note, claim, unclaim, health, backup, switched });
+  // backup(channelId, skip): a feed showing the same thing as channelId now, or null; switched(channelId, from, to, cause): told when it's used
+  // silent(channelId): the channel plays without sound (input() marked its args .silent) and there's no backup with sound
+  constructor({ ffmpeg, input, dir, minutes, note = () => {}, claim = () => null, unclaim = () => {}, health = null, backup = () => null, switched = () => {}, silent = () => {} }) {
+    Object.assign(this, { ffmpeg, input, dir, minutes, note, claim, unclaim, health, backup, switched, silent });
     this.sessions = new Map();
     this.timer = setInterval(() => this.reap(), GRACE_MS);
     try { fs.rmSync(this.dir(), { recursive: true, force: true }); } catch (_) { /* leftovers from a crash */ }
@@ -87,6 +88,12 @@ class Timeshift {
     let args;
     try { args = await this.input(s.channelId, s); } catch (e) { s.error = e.message; if (this.health) this.health.bufferExited(s.channelId, e.message); return this.stop(s.channelId); }
     if (s.stopped) return;
+    // ATSC 3.0 antenna channels send AC-4 sound, which ffmpeg can't decode, so they'd play silent.
+    // When an internet feed of the same station or network is showing the same thing, use it instead.
+    if (args.silent) {
+      if (this.switchFeed(s, 'has no sound (AC-4)', 'sound')) return;
+      if (!s.silentTold) { s.silentTold = true; this.silent(s.channelId); }
+    }
     if (this.health) this.health.bufferStarted(s.channelId, args);
     const flags = `delete_segments+independent_segments+omit_endlist${resume ? '+append_list+discont_start' : ''}`;
     // -progress: how much video has been written, so playback health can tell when the stream falls behind.
@@ -140,7 +147,8 @@ class Timeshift {
 
   // Moves a buffer to a backup feed of its channel (same show, per the guide). -> whether it did.
   // The viewer keeps watching "their" channel: the buffer carries on with a break in between.
-  switchFeed(s, why) {
+  // cause: 'picture' (the feed failed) or 'sound' (it has no sound we can play), for the TV's message.
+  switchFeed(s, why, cause = 'picture') {
     if (s.stopped) return false;
     const from = s.lease && s.lease.channel ? s.lease.channel.id : s.channelId;
     const pick = this.backup(s.channelId, [...s.tried, from]);
@@ -159,7 +167,7 @@ class Timeshift {
     s.feed = pick.id;
     s.drops = []; s.fails = 0;
     this.note(`live buffer: ${from} ${why}; switched to backup ${pick.id}`);
-    this.switched(s.channelId, from, pick.id);
+    this.switched(s.channelId, from, pick.id, cause);
     const proc = s.proc;
     s.proc = null; // its close event is ignored
     if (proc) proc.kill('SIGKILL');

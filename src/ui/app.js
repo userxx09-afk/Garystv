@@ -614,7 +614,13 @@ function onEvent(e) {
   try { msg = JSON.parse(e.data); what = msg.what; } catch (_) { /* a plain ping */ }
   if (what === 'arlo') { if (msg.motion) MotionPopup.show(msg.motion); return; } // a camera saw motion (player.js)
   // The engine moved a failing channel to a backup feed showing the same thing (core/backup-feed.js).
-  if (what === 'feed') { if (Player.kind === 'live' && Player.id === msg.channelId) toast(`Picture trouble, so switched to a backup: ${msg.to} (same show)`, 6000); return; }
+  if (what === 'feed') {
+    if (Player.kind === 'live' && Player.id === msg.channelId) {
+      toast(msg.cause === 'sound' ? `This antenna channel's sound (ATSC 3.0) can't play yet, so playing ${msg.to} instead (same show)` : `Picture trouble, so switched to a backup: ${msg.to} (same show)`, 7000);
+    }
+    return;
+  }
+  if (what === 'nosound') { if (Player.kind === 'live' && Player.id === msg.channelId) toast('No sound on this channel: its ATSC 3.0 sound (AC-4) can\'t play yet. Picture only.', 8000); return; }
   if (['channels', 'sources', 'guides'].includes(what)) { GuideView.loaded = [0, 0]; App.guideRows = []; }
   if (what === 'sources') for (const v of [MoviesView, ShowsView]) { v.cats = null; v.items = {}; }
   scheduleRefresh();

@@ -20,6 +20,13 @@ function network(ch) {
   return hits.length === 1 ? hits[0] : '';
 }
 
+// A station's call letters in a channel name ("US| FOX 17 DES MOINES IA (KDSM)", "KDIN"), or ''. Used
+// when the name names no network (antenna channels are often just the call letters).
+function callsign(ch) {
+  const m = /(?:^|[\s(|])([KW][A-Z]{2,3})(?:-(?:DT|TV|LD|CD)\d*)?(?=$|[\s)])/.exec(String((ch && ch.name) || '').toUpperCase());
+  return m && !/^(WEST|WILD|KIDS|WAR|WEB|WOW)$/.test(m[1]) ? m[1] : '';
+}
+
 const onNow = (programs, now) => (programs || []).find((p) => p.start <= now && p.end > now && !p.filler) || null;
 
 // Games: networks show different games in different regions under the same title ("Live: College
@@ -34,6 +41,15 @@ const which = (p) => {
   return /^from\s|\s(at|vs\.?|versus)\s/i.test(d) ? normTitle(d) : ''; // "From Ohio Stadium in Columbus", "Iowa at Nebraska"
 };
 
+// The two teams' last words ("Falcons", "Vikings") from a listing that names its game "A at B" / "A vs. B".
+const teams = (p) => {
+  const m = /^(.*?\S)\s+(?:at|vs\.?|versus)\s+(.*?\S)\s*(?:[.,;:(]|$)/i.exec(String(p.subtitle || '').trim());
+  if (!m) return null;
+  const last = (side) => (side.match(/[A-Za-z0-9'&]+/g) || []).pop() || '';
+  const t = [last(m[1]), last(m[2])].map((x) => x.replace(/[^A-Za-z0-9]/g, ''));
+  return t.every((x) => x.length >= 3) ? t : null;
+};
+
 // Same show: same title, started within 10 minutes of each other (a show that airs at a different
 // hour elsewhere is at a different point, so it isn't "the same thing"), the same episode when both
 // listings name one, and for games the same game.
@@ -42,7 +58,13 @@ function sameShow(a, b) {
   const t = normTitle(String(a.title || '').replace(/^live:\s*/i, ''));
   if (!t || t !== normTitle(String(b.title || '').replace(/^live:\s*/i, '')) || /^(noinformation|tobeannounced|tba)$/.test(t)) return false;
   if (Math.abs((a.start || 0) - (b.start || 0)) > 10 * 60000) return false;
-  if (isSport(a) || isSport(b)) { const w = which(a); return !!w && w === which(b); }
+  if (isSport(a) || isSport(b)) {
+    const w = which(a);
+    if (w && w === which(b)) return true;
+    // One guide names the game ("Atlanta Falcons at Minnesota Vikings"), the other only describes it
+    // ("The Minnesota Vikings host the Atlanta Falcons..."): the same game when both teams are in it.
+    return [[a, b], [b, a]].some(([x, y]) => { const t = teams(x); return !!t && t.every((m) => new RegExp(`\\b${m}\\b`, 'i').test(`${y.subtitle || ''} ${y.desc || ''}`)); });
+  }
   if (a.subtitle && b.subtitle && normTitle(a.subtitle) !== normTitle(b.subtitle)) return false;
   return true;
 }
@@ -54,7 +76,9 @@ function findBackup(core, channelId, skip = [], now = Date.now()) {
   const byId = new Map(core.channels.map((c) => [c.id, c]));
   const ch = byId.get(channelId);
   const net = network(ch);
-  if (!net) return null;
+  const call = net ? '' : callsign(ch);
+  if (!net && !call) return null;
+  const same = (c) => (net ? network(c) === net : callsign(c) === call);
   const mine = onNow(core.programsFor(ch), now);
   if (!mine) return null; // no listing: there's no way to check a backup shows the same thing
   const enabled = new Set(core.sources.filter((s) => s.enabled).map((s) => s.id));
@@ -65,11 +89,11 @@ function findBackup(core, channelId, skip = [], now = Date.now()) {
     if (seen.has(id)) continue;
     seen.add(id);
     const c = byId.get(id);
-    if (!c || !c.streamUrl || !enabled.has(c.sourceId) || network(c) !== net) continue;
+    if (!c || !c.streamUrl || !enabled.has(c.sourceId) || !same(c)) continue;
     const p = onNow(core.programsFor(c), now);
     if (sameShow(mine, p)) return { channel: c, program: p };
   }
   return null;
 }
 
-module.exports = { network, sameShow, findBackup };
+module.exports = { network, callsign, sameShow, findBackup };

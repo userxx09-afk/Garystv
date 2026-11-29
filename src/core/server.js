@@ -306,17 +306,20 @@ function createServer(core) {
     unclaim: (lease) => core.tuners.release(lease.id),
     // A feed that keeps failing: the same network's feed on a favorites list, showing the same thing now.
     backup: (channelId, skip) => { const b = findBackup(core, channelId, skip); return b && b.channel; },
-    switched: (channelId, from, to) => {
+    switched: (channelId, from, to, cause) => {
       const name = (id) => { const c = core.channels.find((x) => x.id === id); return c ? `${c.number} ${c.name}` : id; };
-      broadcast({ what: 'feed', channelId, from: name(from), to: name(to) }); // the TV says so (player.js)
+      broadcast({ what: 'feed', channelId, from: name(from), to: name(to), cause }); // the TV says so (app.js)
     },
+    silent: (channelId) => broadcast({ what: 'nosound', channelId }),
     input: async (channelId, s) => {
       if (!findFfmpeg(core.settings)) throw new Error('ffmpeg is not installed, so the built-in player is unavailable.');
       const input = playerInput(core, 'live', s && s.lease ? s.lease.channel.id : channelId);
       const key = input.url;
       if (input.url && /\.m3u8(\?|$)/i.test(input.url)) Object.assign(input, { url: await bestVariant(input.url), hls: true });
       const plan = await videoPlan(core, input, key);
-      return [...decodeArgs(input, { live: true, copy: plan.copy, silent: plan.silent }), ...plan.video];
+      const args = [...decodeArgs(input, { live: true, copy: plan.copy, silent: plan.silent }), ...plan.video];
+      args.silent = plan.silent; // timeshift.js looks for a backup feed with sound
+      return args;
     },
   });
   const broadcast = (msg) => { for (const c of clients) c.write(`data: ${JSON.stringify(msg)}\n\n`); };
