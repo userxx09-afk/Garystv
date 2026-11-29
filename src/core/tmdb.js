@@ -110,7 +110,7 @@ class Tmdb {
     let last = { status: 'nokey' };
     for (const p of this.lenders()) {
       try {
-        const q = new URLSearchParams({ kind, name: rawName || '', year: rawYear || '' });
+        const q = new URLSearchParams({ kind, name: rawName || '', year: rawYear || '', hop: '1' }); // hop: not passed on again
         const t = await this.core.peers.call(p, 'GET', `/api/tmdb?${q}`, null, 15000);
         if (t && (t.status === 'found' || t.status === 'none')) return t;
         if (t && t.status === 'error') last = t;
@@ -179,7 +179,7 @@ class Tmdb {
   }
 
   // kind: movies | shows. -> { status: found | none | nokey | error, ...info }
-  // local: asked by a linked GarysTV, so not passed on again (two without keys would ask each other).
+  // local: asked by a linked GarysTV that is itself borrowing, so not passed on again (two without keys would ask each other).
   async lookup(kind, rawName, rawYear, { local = false } = {}) {
     const k = this.idFor(kind, rawName, rawYear);
     if (!this.key() && (local || !this.lenders().length)) return { status: 'nokey' };
@@ -266,7 +266,7 @@ class Tmdb {
   // -> { status: found | nokey | error, services: [{ name, type: sub | free, logo }], link }
   region() { return String(this.core.settings.watchRegion || 'US').toUpperCase(); }
 
-  // local: asked by a linked GarysTV, so not passed on again (as lookup does).
+  // local: asked by a linked GarysTV that is itself borrowing (hop=1), so not passed on again.
   async watch(kind, tmdbId, { local = false } = {}) {
     if (!this.key() && (local || !this.lenders().length)) return { status: 'nokey' };
     const n = parseInt(tmdbId, 10);
@@ -296,7 +296,7 @@ class Tmdb {
     let last = { status: 'nokey' };
     for (const p of this.lenders()) {
       try {
-        const t = await this.core.peers.call(p, 'GET', `/api/tmdb/watch?kind=${kind}&id=${n}`, null, 15000);
+        const t = await this.core.peers.call(p, 'GET', `/api/tmdb/watch?kind=${kind}&id=${n}&hop=1`, null, 15000);
         if (t && t.status === 'found') { const { at, v, ...info } = t; return info; }
         if (t && t.status === 'error') last = t;
       } catch (e) { last = { status: 'error', error: `${p.name}: ${e.message}` }; }
