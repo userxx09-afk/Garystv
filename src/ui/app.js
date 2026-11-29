@@ -301,13 +301,14 @@ const App = {
   },
 
   // Starts the download. item: { title, subtitle, season, episode, desc, poster, year, duration (s) }.
-  async download(id, item, quiet = false) {
+  // reload: false when starting many in a row (a whole season or show): the caller reloads once after.
+  async download(id, item, quiet = false, reload = true) {
     try {
       const r = await api.post('/api/download', { id, item });
       if (!quiet) toast(r.already ? `${item.title} is already in My Recordings` : `⤓ Downloading ${item.title}${item.subtitle ? ` · ${item.subtitle}` : ''}. It shows up in My Recordings.`);
-      await this.loadAll();
+      if (reload) await this.loadAll();
       return r;
-    } catch (e) { toast(e.message); return null; }
+    } catch (e) { toast(e.message); tellServer(`download of ${item.title} failed: ${e.message}`); return null; }
   },
 
   // What a download choice does: start it, open My Recordings, or play what's there.
@@ -509,9 +510,21 @@ function leavesBox(a, key) {
   return key === 'ArrowLeft' ? a.selectionStart === 0 : a.selectionEnd === a.value.length;
 }
 
+// Errors on a TV, into the server's log (Settings > Status), so a problem seen on a TV leaves a trace.
+let told = 0;
+function tellServer(msg) {
+  if (told++ > 20) return; // not a flood from a page stuck in a loop
+  api.post('/api/diag/tv-error', { msg: String(msg).slice(0, 300) }).catch(() => {});
+}
+window.addEventListener('error', (e) => tellServer(`${e.message} (${String(e.filename || '').split('/').pop()}:${e.lineno})`));
+window.addEventListener('unhandledrejection', (e) => tellServer(`unhandled: ${(e.reason && e.reason.message) || e.reason}`));
+
 document.addEventListener('keydown', (e) => {
   const a = document.activeElement;
-  const typing = a && ['INPUT', 'SELECT', 'TEXTAREA'].includes(a.tagName);
+  let typing = a && ['INPUT', 'SELECT', 'TEXTAREA'].includes(a.tagName);
+  // A text box behind a pop-up still holding the keys (the Vega Fire TV leaves the search box
+  // focused after its keyboard closes): the pop-up gets them, else OK there did nothing.
+  if (typing && Modal.top() && !a.closest('.modal-bg')) { a.blur(); typing = false; }
   if (typing) {
     if (App.view && App.view.onKey && !Modal.top() && App.view.onKey(e)) e.preventDefault();
     else if (e.key === 'Escape') { a.blur(); App.back(); e.preventDefault(); }

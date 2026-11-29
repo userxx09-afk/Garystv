@@ -480,6 +480,7 @@ function createServer(core) {
     ['PUT', '/api/secret/family-server', (q, b) => { const v = String(b.server || '').trim(); core.updateSettings({ familyServer: v ? (/^https?:\/\//.test(v) ? v : `http://${v}${/:\d+$/.test(v) ? '' : ':5480'}`) : '' }); return { server: family.server }; }],
     ['GET', '/api/diag', () => diag.overview()], // Settings > Status > Playback health
     ['POST', '/api/diag/playback', (q, b, p, req) => diag.report(b, req.socket.remoteAddress)], // each TV, every 15s while playing
+    ['POST', '/api/diag/tv-error', (q, b, p, req) => { core.note(`TV ${String(req.socket.remoteAddress || '').replace(/^::ffff:/, '')}: ${String((b && b.msg) || '').replace(/[\r\n]+/g, ' ').slice(0, 300)}`); }],
     ['POST', '/api/timeshift/release', (q, b) => timeshift.release(b.channelId, b.viewer)],
     ['POST', '/api/timeshift/leave', (q, b) => ({ stopped: timeshift.leave(String(b.viewer || '')) })], // a multiview tile closed: let go now
     // Multiview: which of these channels can be added as a tile right now. A channel already being

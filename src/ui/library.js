@@ -186,8 +186,8 @@ function libraryView(kind) {
       const choices = saved
         ? [{ label: `▶  Resume from ${fmt.clock(saved.position)}`, value: 'resume', cls: 'primary' }, { label: '⟲  Start over', value: 'play' }]
         : [{ label: '▶  Watch', value: 'play', cls: 'primary' }];
+      choices.push(App.downloadChoice(v.id)); // near the top, so it's on screen without scrolling
       choices.push(...Watch.choices(watch));
-      choices.push(App.downloadChoice(v.id));
       choices.push({ label: this.isFav(v.id) ? '★ Take off favorites' : '☆ Add to favorites', value: 'fav' }, { label: 'Close', value: null });
       const body = `<div class="vod-info">${m.poster ? `<img src="${esc(pic(m.poster))}" alt="">` : ''}<div>
         <div class="meta" style="color:var(--muted)">${esc([m.year, m.genre, m.duration ? fmt.dur(m.duration * 1000) : '', m.rating ? `★ ${m.rating}` : ''].filter(Boolean).join(' · '))}</div>
@@ -203,19 +203,35 @@ function libraryView(kind) {
     },
 
     // ---------- downloads ----------
-    // What My Recordings needs for one episode of the open show.
-    epItem(e) {
-      const s = this.show;
+    // What My Recordings needs for one episode of a show (the open one unless given).
+    epItem(e, s = this.show) {
       return { title: s.name, subtitle: e.title && !/^episode \d+$/i.test(e.title) ? e.title : '', season: e.season, episode: e.episode, desc: e.plot || '', poster: e.poster || s.poster || '', duration: e.duration || 0 };
     },
-    // Every episode of a season not downloaded yet, one after another (the server downloads them in turn).
-    async downloadSeason(season) {
-      const todo = season.episodes.filter((e) => !App.downloadOf(e.id));
-      if (!todo.length) return toast(`All of Season ${season.season} is already downloaded or on its way`);
+    // Episodes not downloaded yet, one after another (the server downloads them in turn, on a free
+    // plan stream). what: "Season 2" / "all 5 seasons", for the messages.
+    async downloadEpisodes(show, eps, what) {
+      const todo = eps.filter((e) => !App.downloadOf(e.id));
+      if (!eps.length) return toast(`${show.name} has no episodes listed for ${what}`);
+      if (!todo.length) return toast(`All of ${what} is already downloaded or on its way`);
+      if (todo.length > 15 && !(await Modal.confirm(`Download ${what}?`, `${todo.length} episodes of ${show.name} will download one after another, each only while a stream is free. They show up in My Recordings as they finish.`, `Download ${todo.length} episodes`, 'Not now'))) return;
+      toast(`⤓ Adding ${todo.length} episode${todo.length === 1 ? '' : 's'} to the downloads...`);
       let n = 0;
-      for (const e of todo) if (await App.download(e.id, this.epItem(e), true)) n++;
-      toast(`⤓ Downloading ${n} episode${n === 1 ? '' : 's'} of ${this.show.name} Season ${season.season}. They show up in My Recordings.`);
-      App.render(Nav.current && Nav.current.dataset.key);
+      for (const e of todo) if (await App.download(e.id, this.epItem(e, show), true, false)) n++;
+      await App.loadAll();
+      if (n) toast(`⤓ Downloading ${n} episode${n === 1 ? '' : 's'} of ${show.name} (${what}). They show up in My Recordings.`);
+      if (App.view === this && this.show) App.render(Nav.current && Nav.current.dataset.key);
+    },
+    downloadSeason(season, show = this.show) { return this.downloadEpisodes(show, season.episodes, `Season ${season.season}`); },
+    downloadAll(show = this.show) {
+      const n = show.seasons.filter((x) => x.episodes.length).length;
+      return this.downloadEpisodes(show, show.seasons.flatMap((x) => x.episodes), n === 1 ? `Season ${show.seasons.find((x) => x.episodes.length).season}` : `all ${n} seasons`);
+    },
+    // From Search (the show isn't open): read its episodes first.
+    async downloadShow(v) {
+      let s;
+      try { s = await api.get(`/api/vod/show/${encodeURIComponent(v.id)}`); } catch (e) { toast(e.message); return; }
+      s.poster ||= v.poster || '';
+      return this.downloadAll(s);
     },
     // A ⤓ / ✓ next to an episode that's downloading or downloaded.
     dlMark(id) {
@@ -250,7 +266,7 @@ function libraryView(kind) {
             <div class="desc">${esc(s.plot || '')}</div>
             ${Watch.line(s.watch)}
             <div id="epRec">${this.recHtml(s)}</div>
-            <div class="seasons"><span class="btn nav" data-key="favshow" id="favShow">${this.isFav(s.id) ? '★ Favorite' : '☆ Add to favorites'}</span>${Watch.choices(s.watch).map((c) => `<span class="btn nav" data-key="${esc(c.value)}" data-watch="${esc(c.value)}">▶ ${esc(c.value.slice(6))}</span>`).join('')}${season && season.episodes.length ? `<span class="btn nav" data-key="dlseason" id="dlSeason">⤓ Download Season ${season.season}</span>` : ''}${s.seasons.map((x) => `<span class="btn nav${x === season ? ' picked' : ''}" data-key="s-${x.season}" data-season="${x.season}">${x.episodes.length && x.episodes.every((e) => watched.has(e.id)) ? '✓ ' : ''}Season ${x.season}</span>`).join('')}</div>
+            <div class="seasons"><span class="btn nav" data-key="favshow" id="favShow">${this.isFav(s.id) ? '★ Favorite' : '☆ Add to favorites'}</span>${Watch.choices(s.watch).map((c) => `<span class="btn nav" data-key="${esc(c.value)}" data-watch="${esc(c.value)}">▶ ${esc(c.value.slice(6))}</span>`).join('')}${s.seasons.map((x) => `<span class="btn nav${x === season ? ' picked' : ''}" data-key="s-${x.season}" data-season="${x.season}">${x.episodes.length && x.episodes.every((e) => watched.has(e.id)) ? '✓ ' : ''}Season ${x.season}</span>`).join('')}${season && season.episodes.length ? `<span class="btn nav" data-key="dlseason" id="dlSeason">⤓ Download Season ${season.season}</span>` : ''}${s.seasons.filter((x) => x.episodes.length).length > 1 ? `<span class="btn nav" data-key="dlall" id="dlAll">⤓ Download all seasons</span>` : ''}</div>
           </div></div>
           <div class="list" id="eps">${season ? season.episodes.map((e) => {
             const at = saved.get(e.id), seen = watched.has(e.id), next = e.id === s.next;
@@ -261,6 +277,7 @@ function libraryView(kind) {
         </div>`;
       $('#upBtn', root).onclick = () => this.closeShow();
       if ($('#dlSeason', root)) $('#dlSeason', root).onclick = () => this.downloadSeason(season);
+      if ($('#dlAll', root)) $('#dlAll', root).onclick = () => this.downloadAll();
       $('#favShow', root).onclick = async () => { await this.toggleFav({ id: s.id, name: s.name, poster: s.poster, year: s.year, rating: s.rating }); App.render('favshow'); };
       $$('[data-watch]', root).forEach((el) => { el.onclick = () => Watch.picked(el.dataset.watch); });
       $$('[data-season]', root).forEach((el) => { el.onclick = () => { this.season = +el.dataset.season; App.render(`s-${el.dataset.season}`); }; });
@@ -353,6 +370,11 @@ function libraryView(kind) {
           items.push({ label: seen ? '○ Mark as not watched' : '✓ Mark as watched', run: async () => { await this.mark(d.ep, !seen); } });
           if (!seen) items.push({ label: '✓ Mark this and earlier episodes watched', run: async () => { await this.markThrough(d.ep); } });
         }
+      }
+      if (this.show) {
+        const sh = this.show, picked = (d.season && sh.seasons.find((x) => x.season === +d.season)) || sh.seasons.find((x) => x.season === this.season);
+        if (picked && picked.episodes.length) items.push({ label: `⤓ Download Season ${picked.season}`, run: () => this.downloadSeason(picked) });
+        if (sh.seasons.filter((x) => x.episodes.length).length > 1) items.push({ label: '⤓ Download all seasons', run: () => this.downloadAll() });
       }
       if (this.show) items.push(this.favItem({ id: this.show.id, name: this.show.name, poster: this.show.poster, year: this.show.year }), { label: `‹ All ${this.title.toLowerCase()}`, run: () => this.closeShow() });
       items.push({ label: `⌕ Search ${this.title.toLowerCase()}`, run: () => { SearchView.kind = kind; App.go('search'); } });
