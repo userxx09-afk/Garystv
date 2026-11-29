@@ -400,3 +400,8 @@ input[type=checkbox].nav.focus { outline: 3px solid var(--focus-bg); outline-off
 .mv-label { position: absolute; left: 0; right: 0; bottom: 0; padding: 10px 16px; font-size: 1.15rem; color: #fff; background: linear-gradient(transparent, rgba(0, 0, 0, .8)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mv-tile.on .mv-label::after { content: '  🔊'; }
 .mv-msg { position: absolute; top: 40%; left: 0; right: 0; text-align: center; color: var(--yellow, #ffd34d); font-size: 1.2rem; padding: 0 20px; }
+/* A title's recordings, under its details (Movies / Shows: App.recordingsHtml) */
+.rec-info { border-top: 1px solid var(--line); padding-top: .5rem; display: flex; flex-direction: column; gap: .25rem; font-size: .92rem; }
+.rec-info .rec-h { color: var(--red, #e5484d); font-weight: 700; }
+.rec-info .rec-line { color: #c4d1e6; line-height: 1.35; }
+.rec-info .rec-st { color: var(--yellow, #f5c451); }

@@ -24,24 +24,32 @@ function libraryView(kind) {
       return this.looked.get(k);
     },
 
+    // A title's recordings in My Recordings (a download of it, or recorded off TV), for under its details.
+    recHtml(v) { return v ? App.recordingsHtml(App.recordingsFor({ vodId: v.id, title: v.name }), { episodes: !movies }) : ''; },
+    epRecHtml(e) {
+      const s = this.show;
+      return e && s ? App.recordingsHtml(App.recordingsFor({ vodId: e.id, title: s.name, season: e.season, episode: e.episode }), { episodes: true }) : '';
+    },
+
     // The info panel follows the highlighted poster (after a moment, so scrolling stays quick).
     showInfo(v) {
       const box = $('#vodInfo');
       if (!box || !v) return;
       clearTimeout(this.infoTimer);
       const head = `<div class="it">${esc(v.name)}</div><div class="im">${esc([v.year, v.rating ? `★ ${v.rating}` : ''].filter(Boolean).join(' · '))}</div>`;
-      box.innerHTML = `${head}<div class="is">Looking up info...</div>`;
+      const recs = this.recHtml(v);
+      box.innerHTML = `${head}<div class="is">Looking up info...</div>${recs}`;
       this.infoTimer = setTimeout(async () => {
         const t = await this.tmdb(v.lookup || v.name, v.year);
         if ($('#vodInfo') !== box || box.dataset.for !== v.id) return; // moved on
         if (t.status !== 'found') {
           const why = { nokey: 'Add a TMDb key (Settings &gt; Movies &amp; Shows, on the PC or server screen) for posters, ratings and synopses.', none: 'TMDb has nothing for this title.' }[t.status] || `Couldn't get info: ${esc(t.error || 'TMDb did not answer')}`;
-          box.innerHTML = `${head}${v.plot ? `<div class="ip">${esc(v.plot)}</div>` : ''}<div class="is">${why}</div>`;
+          box.innerHTML = `${head}${v.plot ? `<div class="ip">${esc(v.plot)}</div>` : ''}<div class="is">${why}</div>${recs}`;
           return;
         }
         box.innerHTML = `${t.poster ? `<img src="${esc(t.poster)}" alt="" onerror="this.remove()">` : ''}<div class="it">${esc(t.title)}</div>
           <div class="im">${esc([t.year, t.rating ? `★ ${t.rating} on TMDb` : ''].filter(Boolean).join(' · '))}</div>
-          <div class="ip">${esc(t.overview || v.plot || 'No synopsis.')}</div>`;
+          <div class="ip">${esc(t.overview || v.plot || 'No synopsis.')}</div>${recs}`;
         // A poster the provider didn't have
         const card = $(`[data-item="${CSS.escape(v.id)}"] .pimg.none, [data-cont="${CSS.escape(v.id)}"] .pimg.none`);
         if (card && t.poster) { card.classList.remove('none'); card.insertAdjacentHTML('afterbegin', `<img src="${esc(t.poster)}" alt="">`); }
@@ -179,7 +187,7 @@ function libraryView(kind) {
       const body = `<div class="vod-info">${m.poster ? `<img src="${esc(m.poster)}" alt="">` : ''}<div>
         <div class="meta" style="color:var(--muted)">${esc([m.year, m.genre, m.duration ? fmt.dur(m.duration * 1000) : '', m.rating ? `★ ${m.rating}` : ''].filter(Boolean).join(' · '))}</div>
         <div class="s" style="color:#c4d1e6;line-height:1.5">${esc(m.plot || '')}</div>
-        ${m.cast ? `<div class="s" style="color:var(--muted)">With ${esc(m.cast)}</div>` : ''}</div></div>`;
+        ${m.cast ? `<div class="s" style="color:var(--muted)">With ${esc(m.cast)}</div>` : ''}${this.recHtml(v)}</div></div>`;
       const c = await Modal.menu(m.name, body, choices);
       const item = { title: m.name, subtitle: m.year || '', duration: m.duration || 0, poster: m.poster || '' };
       if (c === 'resume') Player.play('vod', v.id, { offset: saved.position, item });
@@ -234,6 +242,7 @@ function libraryView(kind) {
             <h2><span class="btn nav" data-key="up" id="upBtn">‹ ${esc(this.title)}</span> ${esc(s.name)}</h2>
             <div class="meta">${esc([s.year, s.genre, s.rating ? `★ ${s.rating}` : '', `${s.seasons.length} season${s.seasons.length === 1 ? '' : 's'}`].filter(Boolean).join(' · '))}</div>
             <div class="desc">${esc(s.plot || '')}</div>
+            <div id="epRec">${this.recHtml(s)}</div>
             <div class="seasons"><span class="btn nav" data-key="favshow" id="favShow">${this.isFav(s.id) ? '★ Favorite' : '☆ Add to favorites'}</span>${season && season.episodes.length ? `<span class="btn nav" data-key="dlseason" id="dlSeason">⤓ Download Season ${season.season}</span>` : ''}${s.seasons.map((x) => `<span class="btn nav${x === season ? ' picked' : ''}" data-key="s-${x.season}" data-season="${x.season}">${x.episodes.length && x.episodes.every((e) => watched.has(e.id)) ? '✓ ' : ''}Season ${x.season}</span>`).join('')}</div>
           </div></div>
           <div class="list" id="eps">${season ? season.episodes.map((e) => {
@@ -247,7 +256,11 @@ function libraryView(kind) {
       if ($('#dlSeason', root)) $('#dlSeason', root).onclick = () => this.downloadSeason(season);
       $('#favShow', root).onclick = async () => { await this.toggleFav({ id: s.id, name: s.name, poster: s.poster, year: s.year, rating: s.rating }); App.render('favshow'); };
       $$('[data-season]', root).forEach((el) => { el.onclick = () => { this.season = +el.dataset.season; App.render(`s-${el.dataset.season}`); }; });
+      // Under the show's details: the highlighted episode's recording, else the show's.
+      const showRecs = this.recHtml(s);
+      $$('.nav', root).forEach((el) => { if (!el.dataset.ep) el._onFocus = () => { const b = $('#epRec'); if (b) b.innerHTML = showRecs; }; });
       $$('[data-ep]', root).forEach((el) => {
+        el._onFocus = () => { const b = $('#epRec'); if (b) b.innerHTML = this.epRecHtml(season.episodes.find((x) => x.id === el.dataset.ep)); };
         el.onclick = () => {
           const e = season.episodes.find((x) => x.id === el.dataset.ep), at = saved.get(e.id);
           const item = { title: s.name, subtitle: `S${e.season} E${e.episode}${e.title && !/^episode \d+$/i.test(e.title) ? ` · ${e.title}` : ''}`, duration: e.duration, poster: s.poster, showId: s.id };

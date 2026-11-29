@@ -91,27 +91,39 @@
 
   const send = (key) => (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
 
-  // Samsung: OK held down. The remote repeats the key while it's held, so a repeat means a hold
-  // (the menu); letting go first is a press. Without either (an old TV that sends no key-up) it
-  // counts as a press after a moment. A text box gets OK straight away, for its keyboard.
+  // Samsung and Vega: OK held down (the menu for wherever you are); letting go first is a press.
+  // The remote repeats the key while it's held, so a repeat means a hold. Vega also tells by time:
+  // still down after HOLD_MS (once this TV has shown it sends key-ups) is a hold. Without either
+  // (an old TV that sends no key-up) it counts as a press after a moment. A text box gets OK
+  // straight away, for its keyboard. (The Fire OS app tells a hold from a press itself: 10001.)
+  const holdKeys = isTizen || isVega;
+  const HOLD_MS = isVega ? 650 : 1500;
+  const UPS = 'gtv.okKeyUp';
+  let sawKeyUp = false;
+  try { sawKeyUp = localStorage.getItem(UPS) === '1'; } catch (_) { /* no page storage */ }
   const hold = { timer: null, held: false, waiting: false };
+  const menuNow = () => { hold.held = true; clearTimeout(hold.timer); send('ContextMenu'); };
   function okHold(e) {
-    if (!isTizen || e.keyCode !== 13 || connect.open) return false;
+    if (!holdKeys || e.gtvRemote || !(e.keyCode === 13 || e.key === 'Enter') || connect.open) return false;
     const a = document.activeElement;
     if (a && ['INPUT', 'SELECT', 'TEXTAREA'].includes(a.tagName)) return false;
     e.preventDefault();
     e.stopImmediatePropagation();
     if (e.type === 'keyup') {
+      if (!sawKeyUp) { sawKeyUp = true; try { localStorage.setItem(UPS, '1'); } catch (_) { /* private mode */ } }
       clearTimeout(hold.timer);
       if (hold.waiting && !hold.held) send('Enter');
       hold.waiting = false;
     } else if (!hold.waiting) {
       Object.assign(hold, { waiting: true, held: false });
-      hold.timer = setTimeout(() => { if (hold.waiting && !hold.held) { hold.waiting = false; send('Enter'); } }, 1500);
+      if (e.repeat) { menuNow(); return true; } // already held when the page started listening
+      hold.timer = setTimeout(() => {
+        if (!hold.waiting || hold.held) return;
+        if (sawKeyUp) menuNow(); // still down: a hold (its key-up then does nothing)
+        else { hold.waiting = false; send('Enter'); }
+      }, HOLD_MS);
     } else if (!hold.held) {
-      hold.held = true;
-      clearTimeout(hold.timer);
-      send('ContextMenu');
+      menuNow();
     }
     return true;
   }
