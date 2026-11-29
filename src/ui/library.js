@@ -39,12 +39,12 @@ function libraryView(kind) {
           box.innerHTML = `${head}${v.plot ? `<div class="ip">${esc(v.plot)}</div>` : ''}<div class="is">${why}</div>`;
           return;
         }
-        box.innerHTML = `${t.poster ? `<img src="${esc(t.poster)}" alt="" onerror="this.remove()">` : ''}<div class="it">${esc(t.title)}</div>
+        box.innerHTML = `${t.poster ? `<img src="${esc(pic(t.poster))}" alt="" onerror="this.remove()">` : ''}<div class="it">${esc(t.title)}</div>
           <div class="im">${esc([t.year, t.rating ? `★ ${t.rating} on TMDb` : ''].filter(Boolean).join(' · '))}</div>
           <div class="ip">${esc(t.overview || v.plot || 'No synopsis.')}</div>`;
         // A poster the provider didn't have
         const card = $(`[data-item="${CSS.escape(v.id)}"] .pimg.none, [data-cont="${CSS.escape(v.id)}"] .pimg.none`);
-        if (card && t.poster) { card.classList.remove('none'); card.insertAdjacentHTML('afterbegin', `<img src="${esc(t.poster)}" alt="">`); }
+        if (card && t.poster) { card.classList.remove('none'); card.insertAdjacentHTML('afterbegin', `<img src="${esc(pic(t.poster))}" alt="">`); }
       }, 300);
       box.dataset.for = v.id;
     },
@@ -176,7 +176,7 @@ function libraryView(kind) {
         : [{ label: '▶  Watch', value: 'play', cls: 'primary' }];
       choices.push(App.downloadChoice(v.id));
       choices.push({ label: this.isFav(v.id) ? '★ Take off favorites' : '☆ Add to favorites', value: 'fav' }, { label: 'Close', value: null });
-      const body = `<div class="vod-info">${m.poster ? `<img src="${esc(m.poster)}" alt="">` : ''}<div>
+      const body = `<div class="vod-info">${m.poster ? `<img src="${esc(pic(m.poster))}" alt="">` : ''}<div>
         <div class="meta" style="color:var(--muted)">${esc([m.year, m.genre, m.duration ? fmt.dur(m.duration * 1000) : '', m.rating ? `★ ${m.rating}` : ''].filter(Boolean).join(' · '))}</div>
         <div class="s" style="color:#c4d1e6;line-height:1.5">${esc(m.plot || '')}</div>
         ${m.cast ? `<div class="s" style="color:var(--muted)">With ${esc(m.cast)}</div>` : ''}</div></div>`;
@@ -230,7 +230,7 @@ function libraryView(kind) {
       const watched = new Set(s.watched || []);
       root.innerHTML = `
         <div class="show">
-          <div class="show-head">${s.poster ? `<img src="${esc(s.poster)}" alt="">` : ''}<div>
+          <div class="show-head">${s.poster ? `<img src="${esc(pic(s.poster))}" alt="">` : ''}<div>
             <h2><span class="btn nav" data-key="up" id="upBtn">‹ ${esc(this.title)}</span> ${esc(s.name)}</h2>
             <div class="meta">${esc([s.year, s.genre, s.rating ? `★ ${s.rating}` : '', `${s.seasons.length} season${s.seasons.length === 1 ? '' : 's'}`].filter(Boolean).join(' · '))}</div>
             <div class="desc">${esc(s.plot || '')}</div>
@@ -344,7 +344,7 @@ function libraryView(kind) {
 }
 
 function img(src, alt) {
-  return src ? `<div class="pimg"><img loading="lazy" src="${esc(src)}" alt="" onerror="this.parentNode.classList.add('none');this.remove()"><span>${esc(alt)}</span></div>`
+  return src ? `<div class="pimg"><img loading="lazy" src="${esc(pic(src))}" alt="" onerror="this.parentNode.classList.add('none');this.remove()"><span>${esc(alt)}</span></div>`
     : `<div class="pimg none"><span>${esc(alt)}</span></div>`;
 }
 

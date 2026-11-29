@@ -14,7 +14,8 @@
 // confidence score, so a couple of extra letters still match.
 const API = 'https://api.themoviedb.org/3';
 const IMG = 'https://image.tmdb.org/t/p/w342';
-const KEEP_FOUND = 60 * 86400000, KEEP_NONE = 14 * 86400000, MAX = 5000;
+const KEEP_FOUND = 60 * 86400000, KEEP_NONE = 14 * 86400000, MAX = 20000;
+const WARM_AT_ONCE = 2, WARM_MAX = 2000;
 
 // Quality, codec, audio and subtitle tags providers put on titles. None of them
 // is ever part of a real title, so they are dropped wherever they appear.
@@ -94,7 +95,7 @@ const SURE = 0.7; // below this a result is a different title
 const MATCHER = 2; // bump when matching improves, so old "nothing found" answers are asked again
 
 class Tmdb {
-  constructor(core, { api = API } = {}) { this.core = core; this.api = api; this.pending = new Map(); }
+  constructor(core, { api = API } = {}) { this.core = core; this.api = api; this.pending = new Map(); this.warmQueue = []; this.warming = 0; this.warmKeys = new Set(); }
 
   // The key typed in Settings wins over the secrets file.
   key() { return String(this.core.settings.tmdbKey || process.env.TMDB_KEY || '').trim(); }
@@ -115,16 +116,59 @@ class Tmdb {
     return res.json();
   }
 
+  // The cache key for a title, or null if there's nothing to look up.
+  idFor(kind, rawName, rawYear) {
+    const parsed = parseTitle(rawName);
+    if (!parsed.title) return null;
+    const year = String(rawYear || parsed.year || '').slice(0, 4);
+    return { id: `${kind === 'shows' ? 'tv' : 'movie'}|${parsed.title.toLowerCase()}|${year}`, title: parsed.title, year };
+  }
+
+  // The kept answer for a title, without asking TMDb. null if there isn't a fresh one.
+  peek(kind, rawName, rawYear) {
+    const k = this.idFor(kind, rawName, rawYear);
+    const hit = k && this.cache[k.id];
+    const fresh = hit && (hit.status === 'found' || hit.v === MATCHER);
+    return fresh && Date.now() - hit.at < (hit.status === 'found' ? KEEP_FOUND : KEEP_NONE) ? hit : null;
+  }
+
+  // Look these titles up in the background, two at a time, so the details are already here
+  // when a TV gets to them. items: [{ name, year }]. Posters found go to the picture store.
+  warm(kind, items) {
+    if (!this.key()) return;
+    for (const it of items) {
+      const k = this.idFor(kind, it.name, it.year);
+      if (!k || this.warmKeys.has(k.id) || this.warmQueue.length >= WARM_MAX || this.peek(kind, it.name, it.year)) continue;
+      this.warmKeys.add(k.id);
+      this.warmQueue.push({ kind, name: it.name, year: it.year, id: k.id });
+    }
+    this.pumpWarm();
+  }
+
+  pumpWarm() {
+    while (this.warming < WARM_AT_ONCE && this.warmQueue.length) {
+      const w = this.warmQueue.shift();
+      this.warming++;
+      this.lookup(w.kind, w.name, w.year)
+        .then((t) => {
+          if (t.status === 'found' && t.poster && this.core.images) this.core.images.prefetch([t.poster]);
+          // TMDb down or the key refused: stop for now rather than fail the whole list.
+          if (t.status === 'error' || t.status === 'nokey') { for (const q of this.warmQueue) this.warmKeys.delete(q.id); this.warmQueue = []; }
+        })
+        .catch(() => {})
+        .finally(() => { this.warming--; this.warmKeys.delete(w.id); setTimeout(() => this.pumpWarm(), 120).unref?.(); }); // gentle on TMDb
+    }
+  }
+
   // kind: movies | shows. -> { status: found | none | nokey | error, ...info }
   async lookup(kind, rawName, rawYear) {
     if (!this.key()) return { status: 'nokey' };
-    const parsed = parseTitle(rawName);
-    const year = String(rawYear || parsed.year || '').slice(0, 4);
-    if (!parsed.title) return { status: 'none' };
-    const id = `${kind === 'shows' ? 'tv' : 'movie'}|${parsed.title.toLowerCase()}|${year}`;
-    const hit = this.cache[id];
-    const fresh = hit && (hit.status === 'found' || hit.v === MATCHER);
-    if (fresh && Date.now() - hit.at < (hit.status === 'found' ? KEEP_FOUND : KEEP_NONE)) return hit;
+    const k = this.idFor(kind, rawName, rawYear);
+    if (!k) return { status: 'none' };
+    const hit = this.peek(kind, rawName, rawYear);
+    if (hit) return hit;
+    const { id, title, year } = k;
+    const parsed = { title };
     // Several screens can ask for the same title at once; one request answers them all.
     if (!this.pending.has(id)) {
       this.pending.set(id, this.search(kind, parsed.title, year).finally(() => this.pending.delete(id)));

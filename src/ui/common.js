@@ -10,6 +10,9 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 // goes through this one, which passes it on (core/peers.js). Until "Back" (or the app is restarted).
 const MANAGING = (() => { try { return JSON.parse(sessionStorage.getItem('gtv.manage') || 'null'); } catch (_) { return null; } })();
 const server = (p) => (window.GTV_SERVER || '') + (MANAGING ? `/peer/${MANAGING.id}` : '') + p;
+// A picture (poster, logo) from the server's picture store (core/images.js), so every TV gets it
+// from the server and not from the internet. A server too old to keep pictures: the address as is.
+const pic = (u) => (u && /^https?:\/\//i.test(u) && typeof App !== 'undefined' && App.state && App.state.images ? server(`/img?u=${encodeURIComponent(u)}`) : u || '');
 function manageGarysTV(peer) {
   try { if (peer) sessionStorage.setItem('gtv.manage', JSON.stringify({ id: peer.id, name: peer.name })); else sessionStorage.removeItem('gtv.manage'); } catch (_) { /* private mode */ }
   location.hash = '';
