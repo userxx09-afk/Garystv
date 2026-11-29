@@ -941,7 +941,10 @@ const SearchView = {
       html: `${v.poster ? `<img class="sposter" src="${esc(pic(v.poster))}" alt="" loading="lazy" onerror="this.remove()">` : ''}<div class="main"><div class="t">${esc(v.name)}</div>
         <div class="s">${esc([kind === 'movies' ? 'Movie' : 'Show', v.year, v.rating ? `★ ${v.rating}` : ''].filter(Boolean).join(' · '))}</div></div><div class="m">${kind === 'movies' ? 'Watch' : 'Episodes'}</div>`,
       open: () => lib.open(v),
-      more: [lib.favItem(v)],
+      more: [lib.favItem(v), kind === 'movies' ? (() => {
+        const dc = App.downloadChoice(v.id);
+        return { label: dc.label.replace(/ {2}/, ' '), run: () => App.downloadPicked(dc.value, v.id, { title: v.name, year: v.year || '', poster: v.poster || '' }) };
+      })() : { label: '⤓ Download all seasons', run: () => lib.downloadShow(v) }],
     }));
   },
 
