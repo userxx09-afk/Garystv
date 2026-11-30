@@ -5,7 +5,7 @@
 // picture freezes, it carries on from a backup feed showing the same thing (backup-feed.js).
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawnPiped } = require('./ac4');
 
 const SEG_S = 2;
 const MB_PER_MIN = 45; // about 6 Mbit/s: converted video is capped there, internet channels are usually under it
@@ -22,9 +22,10 @@ class Timeshift {
   // ffmpeg(): path to ffmpeg; input(channelId, session): Promise<ffmpeg input + video options>; dir(): buffer folder; minutes(): wanted length
   // claim(channelId, onBump): a plan for the stream (tuners.js; throws when none is free); unclaim(lease)
   // health: playback health (diagnostics.js), told how well each channel's stream keeps up
-  // backup(channelId, skip): a feed showing the same thing as channelId now, or null; switched(channelId, from, to): told when it's used
-  constructor({ ffmpeg, input, dir, minutes, note = () => {}, claim = () => null, unclaim = () => {}, health = null, backup = () => null, switched = () => {} }) {
-    Object.assign(this, { ffmpeg, input, dir, minutes, note, claim, unclaim, health, backup, switched });
+  // backup(channelId, skip): a feed showing the same thing as channelId now, or null; switched(channelId, from, to, cause): told when it's used
+  // silent(channelId): the channel plays without sound (input() marked its args .silent) and there's no backup with sound
+  constructor({ ffmpeg, input, dir, minutes, note = () => {}, claim = () => null, unclaim = () => {}, health = null, backup = () => null, switched = () => {}, silent = () => {} }) {
+    Object.assign(this, { ffmpeg, input, dir, minutes, note, claim, unclaim, health, backup, switched, silent });
     this.sessions = new Map();
     this.timer = setInterval(() => this.reap(), GRACE_MS);
     try { fs.rmSync(this.dir(), { recursive: true, force: true }); } catch (_) { /* leftovers from a crash */ }
@@ -87,15 +88,22 @@ class Timeshift {
     let args;
     try { args = await this.input(s.channelId, s); } catch (e) { s.error = e.message; if (this.health) this.health.bufferExited(s.channelId, e.message); return this.stop(s.channelId); }
     if (s.stopped) return;
+    // ATSC 3.0 antenna channels send AC-4 sound, which ffmpeg can't decode, so they'd play silent.
+    // When an internet feed of the same station or network is showing the same thing, use it instead.
+    if (args.silent) {
+      if (this.switchFeed(s, 'has no sound (AC-4)', 'sound')) return;
+      if (!s.silentTold) { s.silentTold = true; this.silent(s.channelId); }
+    }
     if (this.health) this.health.bufferStarted(s.channelId, args);
     const flags = `delete_segments+independent_segments+omit_endlist${resume ? '+append_list+discont_start' : ''}`;
     // -progress: how much video has been written, so playback health can tell when the stream falls behind.
     // aresample=async=1: the channel's ad breaks leave tiny gaps and overlaps in the audio. Filled
     // and trimmed here, the audio reaches the player seamless; left in, the Windows app's player
     // once went robotic until the channel was changed (2026-11-15, 407 Made In Hollywood).
-    const proc = spawn(this.ffmpeg(), ['-hide_banner', '-loglevel', 'error', '-nostats', '-progress', 'pipe:1', ...args, '-af', 'aresample=async=1', '-c:a', 'aac', '-ac', '2', '-b:a', '160k',
+    // args.pre: ATSC 3.0 sound goes through ffmpeg-ac4 first (ac4.js); a helper that keeps failing is reported by args.pre.failed.
+    const proc = spawnPiped(this.ffmpeg(), ['-hide_banner', '-loglevel', 'error', '-nostats', '-progress', 'pipe:1', ...args, '-af', 'aresample=async=1', '-c:a', 'aac', '-ac', '2', '-b:a', '160k',
       '-f', 'hls', '-hls_time', String(SEG_S), '-hls_list_size', String(Math.round((s.minutes * 60) / SEG_S)), '-hls_flags', flags,
-      '-hls_segment_filename', path.join(s.dir, 'seg%06d.ts'), path.join(s.dir, 'live.m3u8')], { stdio: ['ignore', 'pipe', 'pipe'] });
+      '-hls_segment_filename', path.join(s.dir, 'seg%06d.ts'), path.join(s.dir, 'live.m3u8')], args.pre || null, { onHelperFailed: (e) => args.pre && args.pre.failed && args.pre.failed(e) });
     s.proc = proc;
     let err = '';
     const began = Date.now();
@@ -140,7 +148,8 @@ class Timeshift {
 
   // Moves a buffer to a backup feed of its channel (same show, per the guide). -> whether it did.
   // The viewer keeps watching "their" channel: the buffer carries on with a break in between.
-  switchFeed(s, why) {
+  // cause: 'picture' (the feed failed) or 'sound' (it has no sound we can play), for the TV's message.
+  switchFeed(s, why, cause = 'picture') {
     if (s.stopped) return false;
     const from = s.lease && s.lease.channel ? s.lease.channel.id : s.channelId;
     const pick = this.backup(s.channelId, [...s.tried, from]);
@@ -159,7 +168,7 @@ class Timeshift {
     s.feed = pick.id;
     s.drops = []; s.fails = 0;
     this.note(`live buffer: ${from} ${why}; switched to backup ${pick.id}`);
-    this.switched(s.channelId, from, pick.id);
+    this.switched(s.channelId, from, pick.id, cause);
     const proc = s.proc;
     s.proc = null; // its close event is ignored
     if (proc) proc.kill('SIGKILL');

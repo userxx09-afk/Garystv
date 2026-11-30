@@ -9,6 +9,8 @@ const { spawn, execFile } = require('child_process');
 const { findFfmpeg, findVlc } = require('./tools');
 const { bestVariant, HLS_INPUT, RECONNECT } = require('./hls');
 const { findBackup } = require('./backup-feed');
+const ac4Tools = require('./ac4');
+const { spawnPiped } = ac4Tools;
 const { Timeshift } = require('./timeshift');
 const { Captions } = require('./captions');
 const { Diagnostics } = require('./diagnostics');
@@ -62,18 +64,21 @@ function decodeArgs(input, { live, seek = 0, copy = false, silent = false }) {
   const args = [];
   if (input.lavfi) args.push('-re', '-f', 'lavfi', '-i', input.lavfi, '-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=48000');
   else {
-    if (seek > 0) args.push('-ss', String(seek));
+    if (seek > 0 && !input.pre) args.push('-ss', String(seek)); // piped (ffmpeg-ac4): the helper seeks
     // Live: probe briefly instead of ffmpeg's default ~5s so channel changes feel quick.
     // HDHomeRun tuners send a clean local stream, so an even shorter probe is enough there.
-    const probe = HDHR_URL.test(input.url || '') ? '300000' : '1000000';
+    const probe = HDHR_URL.test(input.url || '') && !input.pre ? '300000' : '1000000';
     if (live) args.push('-probesize', probe, '-analyzeduration', probe, '-fflags', '+nobuffer');
     // Recordings: real-time pace, but send the first 6s at once. (-re made every jump wait ~5s after -ss.)
     else args.push('-readrate', '1', '-readrate_initial_burst', '6');
-    if (input.hls) args.push(...HLS_INPUT);
-    if (/^https?:/i.test(input.url)) args.push(...RECONNECT);
-    // A file still being written: wait at its end for more, and stop 20s after it stops growing.
-    if (input.growing) args.push('-follow', '1', '-rw_timeout', '20000000');
-    args.push('-i', input.url);
+    if (input.pre) args.push('-f', 'mpegts', '-i', 'pipe:0'); // from ffmpeg-ac4 (ac4.js), which opens the channel itself
+    else {
+      if (input.hls) args.push(...HLS_INPUT);
+      if (/^https?:/i.test(input.url)) args.push(...RECONNECT);
+      // A file still being written: wait at its end for more, and stop 20s after it stops growing.
+      if (input.growing) args.push('-follow', '1', '-rw_timeout', '20000000');
+      args.push('-i', input.url);
+    }
     // Sound that can't be decoded: a silent track in its place (-shortest ends with the picture).
     if (silent) args.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo');
   }
@@ -156,16 +161,33 @@ function hasQuickSync(ffmpeg) {
 const silentNoted = new Set();
 async function videoPlan(core, input, key, keyEvery = 2) {
   const codecs = await probeCodecs(core, input, key);
-  const silent = UNDECODABLE_AUDIO.has(codecs.audio);
+  // AC-4 sound: decoded by ffmpeg-ac4 in front (ac4.js) when it's here and hasn't kept failing on this channel.
+  const ac4 = codecs.audio === 'ac4' && !input.lavfi && !input.hls && !ac4Tools.isBroken(key) ? ac4Tools.findAc4(core.settings) : null;
+  const silent = !ac4 && UNDECODABLE_AUDIO.has(codecs.audio);
+  if (ac4) return { ...(await pictureOptions(core, codecs, keyEvery)), silent: false, ac4 };
   if (silent && !silentNoted.has(key)) {
     silentNoted.add(key);
     core.note(`this channel's sound (${codecs.audio.toUpperCase()}, ATSC 3.0) can't be played yet, so it plays without sound`);
   }
-  if (codecs.video.startsWith('h264')) return { copy: true, silent, video: ['-c:v', 'copy'] };
+  return { ...(await pictureOptions(core, codecs, keyEvery)), silent };
+}
+
+// -> { copy, video }: H.264 passes through; anything else is converted to 8-bit H.264.
+async function pictureOptions(core, codecs, keyEvery) {
+  if (codecs.video.startsWith('h264')) return { copy: true, video: ['-c:v', 'copy'] };
   const keys = ['-force_key_frames', `expr:gte(t,n_forced*${keyEvery})`];
+  // -pix_fmt: ATSC 3.0 sends 10-bit HEVC. Left as it is, that became 10-bit H.264 ("High 10"), which
+  // TV chips can't play, and Quick Sync refused it outright ("Error opening output files: Invalid argument").
   // -a53cc 1: closed captions in the antenna video are carried into the converted picture, where the player reads them.
-  if (await hasQuickSync(findFfmpeg(core.settings))) return { copy: false, silent, video: ['-c:v', 'h264_qsv', '-preset', 'veryfast', '-b:v', '6M', '-maxrate', '6M', '-a53cc', '1', ...keys] };
-  return { copy: false, silent, video: ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-maxrate', '6M', '-bufsize', '12M', '-a53cc', '1', ...keys] };
+  if (await hasQuickSync(findFfmpeg(core.settings))) return { copy: false, video: ['-c:v', 'h264_qsv', '-pix_fmt', 'nv12', '-preset', 'veryfast', '-b:v', '6M', '-maxrate', '6M', '-a53cc', '1', ...keys] };
+  return { copy: false, video: ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-crf', '22', '-maxrate', '6M', '-bufsize', '12M', '-a53cc', '1', ...keys] };
+}
+
+// The ffmpeg-ac4 helper for a plan that needs one ({ cmd, args }), else null. input gets .pre so decodeArgs reads the pipe.
+function preFor(plan, input, opts = {}) {
+  if (!plan.ac4) return null;
+  input.pre = true;
+  return { cmd: plan.ac4, args: ac4Tools.helperArgs(input.url, opts) };
 }
 
 // Transcodes to H.264/AAC MPEG-TS that the built-in player can show. Over-the-air
@@ -174,9 +196,10 @@ async function streamVideo(core, req, res, input, { live, seek = 0, key }) {
   const ffmpeg = findFfmpeg(core.settings);
   if (!ffmpeg) return send(res, 501, { error: 'ffmpeg is not installed, so the built-in player is unavailable.' });
   const plan = await videoPlan(core, input, key);
+  const pre = preFor(plan, input, { live, seek, growing: input.growing });
   const args = ['-hide_banner', '-loglevel', 'error', ...decodeArgs(input, { live, seek, copy: plan.copy, silent: plan.silent }), ...plan.video,
     ...(live ? ['-af', 'aresample=async=1'] : []), '-c:a', 'aac', '-ac', '2', '-b:a', '160k', '-f', 'mpegts', 'pipe:1']; // seamless audio, as in timeshift.js
-  const proc = spawn(ffmpeg, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  const proc = spawnPiped(ffmpeg, args, pre, { onHelperFailed: (e) => { if (ac4Tools.decoderTrouble(e) && ac4Tools.failed(key)) core.note(`AC-4 sound kept failing on ${input.title || key}, so it plays without sound: ${e}`); } });
   let err = '';
   proc.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
   res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Cache-Control': 'no-store' });
@@ -306,17 +329,25 @@ function createServer(core) {
     unclaim: (lease) => core.tuners.release(lease.id),
     // A feed that keeps failing: the same network's feed on a favorites list, showing the same thing now.
     backup: (channelId, skip) => { const b = findBackup(core, channelId, skip); return b && b.channel; },
-    switched: (channelId, from, to) => {
+    switched: (channelId, from, to, cause) => {
       const name = (id) => { const c = core.channels.find((x) => x.id === id); return c ? `${c.number} ${c.name}` : id; };
-      broadcast({ what: 'feed', channelId, from: name(from), to: name(to) }); // the TV says so (player.js)
+      broadcast({ what: 'feed', channelId, from: name(from), to: name(to), cause }); // the TV says so (app.js)
     },
+    silent: (channelId) => broadcast({ what: 'nosound', channelId }),
     input: async (channelId, s) => {
       if (!findFfmpeg(core.settings)) throw new Error('ffmpeg is not installed, so the built-in player is unavailable.');
       const input = playerInput(core, 'live', s && s.lease ? s.lease.channel.id : channelId);
       const key = input.url;
       if (input.url && /\.m3u8(\?|$)/i.test(input.url)) Object.assign(input, { url: await bestVariant(input.url), hls: true });
       const plan = await videoPlan(core, input, key);
-      return [...decodeArgs(input, { live: true, copy: plan.copy, silent: plan.silent }), ...plan.video];
+      const pre = preFor(plan, input, { live: true });
+      const args = [...decodeArgs(input, { live: true, copy: plan.copy, silent: plan.silent }), ...plan.video];
+      args.silent = plan.silent; // timeshift.js looks for a backup feed with sound
+      if (pre) args.pre = { ...pre, failed: (e) => {
+        if (!ac4Tools.decoderTrouble(e)) return; // the tuner stream dropped: retried as usual
+        if (ac4Tools.failed(key)) core.note(`AC-4 sound kept failing on ${input.title || channelId}, so it plays without sound (or from a backup feed): ${e}`);
+      } };
+      return args;
     },
   });
   const broadcast = (msg) => { for (const c of clients) c.write(`data: ${JSON.stringify(msg)}\n\n`); };
@@ -702,4 +733,4 @@ function leaseFor(core, req, kind, id) {
   return lease;
 }
 
-module.exports = { createServer, sourceTypes };
+module.exports = { createServer, sourceTypes, _test: { videoPlan, decodeArgs, preFor } };

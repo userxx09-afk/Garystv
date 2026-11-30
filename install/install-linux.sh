@@ -68,8 +68,10 @@ fi
 
 echo "==> Copying GarysTV to $APP_DIR"
 install -d -m 755 "$APP_DIR"
-rm -rf "$APP_DIR/src"
+rm -rf "${APP_DIR:?}/src" "${APP_DIR:?}/bin"
 cp -r "$REPO_DIR/src" "$REPO_DIR/headless.js" "$REPO_DIR/package.json" "$REPO_DIR/package-lock.json" "$APP_DIR/"
+# ffmpeg-ac4: sound for ATSC 3.0 antenna channels (tools/ffmpeg-ac4), when this download has it.
+if [ -d "$REPO_DIR/bin" ]; then cp -r "$REPO_DIR/bin" "$APP_DIR/"; fi
 # Only the engine's own libraries; Electron is for the Windows app.
 (cd "$APP_DIR" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=error)
 install -d -m 755 -o "$SERVICE_USER" -g "$SERVICE_USER" "$DATA_DIR"
