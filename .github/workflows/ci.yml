@@ -12,8 +12,42 @@ env:
   GTV_VERSION: 0.2.${{ github.run_number }}
 
 jobs:
+  # ffmpeg-ac4 (tools/ffmpeg-ac4): sound for ATSC 3.0 antenna channels. Rebuilt only when its
+  # script or patch changes; otherwise the cached build is used.
+  ac4:
+    name: ffmpeg-ac4 (ATSC 3.0 sound)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: build/ffmpeg-ac4/linux
+          key: ffmpeg-ac4-linux-${{ hashFiles('tools/ffmpeg-ac4/**') }}
+      - uses: actions/cache@v4
+        id: cachewin
+        with:
+          path: build/ffmpeg-ac4/win
+          key: ffmpeg-ac4-win-${{ hashFiles('tools/ffmpeg-ac4/**') }}
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true' || steps.cachewin.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+          tools/ffmpeg-ac4/build.sh linux
+          tools/ffmpeg-ac4/build.sh win
+      - name: Check it has the AC-4 decoder
+        run: build/ffmpeg-ac4/linux/ffmpeg-ac4 -hide_banner -decoders | grep -w ac4
+      - uses: actions/upload-artifact@v4
+        with:
+          retention-days: 1
+          name: ffmpeg-ac4
+          path: |
+            build/ffmpeg-ac4/linux
+            build/ffmpeg-ac4/win
+
   engine:
     name: Engine tests + Linux installer check
+    needs: ac4
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,10 +61,16 @@ jobs:
       - name: Check the Linux installer scripts
         run: bash -n install/install-linux.sh && bash -n install/update-linux.sh && bash -n install/nas-linux.sh && shellcheck install/install-linux.sh install/update-linux.sh install/nas-linux.sh
       # What a home server downloads to update itself (install/update-linux.sh).
+      - uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-ac4
+          path: build/ffmpeg-ac4
       - name: Home server files
         run: |
           npm version "$GTV_VERSION" --no-git-tag-version --allow-same-version
-          tar -czf GarysTV-linux.tar.gz src headless.js package.json package-lock.json install
+          mkdir -p bin && cp build/ffmpeg-ac4/linux/ffmpeg-ac4 build/ffmpeg-ac4/linux/README.md bin/ && chmod +x bin/ffmpeg-ac4
+          bin/ffmpeg-ac4 -hide_banner -version | head -1
+          tar -czf GarysTV-linux.tar.gz src headless.js package.json package-lock.json install bin
       - uses: actions/upload-artifact@v4
         with:
           retention-days: 1   # only passes files to the release; Actions storage is small
@@ -81,6 +121,7 @@ jobs:
 
   windows:
     name: Windows app (installer)
+    needs: ac4
     runs-on: windows-latest
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: ""
@@ -91,8 +132,14 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-ac4
+          path: build/ffmpeg-ac4
       - name: Build installer
         run: |
+          if (!(Test-Path build/ffmpeg-ac4/win/ffmpeg-ac4.exe)) { throw "no ffmpeg-ac4.exe" }
+          & build/ffmpeg-ac4/win/ffmpeg-ac4.exe -hide_banner -version | Select-Object -First 1
           npm version $env:GTV_VERSION --no-git-tag-version --allow-same-version
           npx electron-builder --win --publish never
           # latest.yml is what the installed app reads to find and check an update.

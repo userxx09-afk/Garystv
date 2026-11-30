@@ -6,3 +6,4 @@ firetv/app/build/
 firetv/build/
 firetv/.gradle/
 firetv/local.properties
+build/ffmpeg-ac4/

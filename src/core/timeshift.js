@@ -5,7 +5,7 @@
 // picture freezes, it carries on from a backup feed showing the same thing (backup-feed.js).
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawnPiped } = require('./ac4');
 
 const SEG_S = 2;
 const MB_PER_MIN = 45; // about 6 Mbit/s: converted video is capped there, internet channels are usually under it
@@ -100,9 +100,10 @@ class Timeshift {
     // aresample=async=1: the channel's ad breaks leave tiny gaps and overlaps in the audio. Filled
     // and trimmed here, the audio reaches the player seamless; left in, the Windows app's player
     // once went robotic until the channel was changed (2026-11-15, 407 Made In Hollywood).
-    const proc = spawn(this.ffmpeg(), ['-hide_banner', '-loglevel', 'error', '-nostats', '-progress', 'pipe:1', ...args, '-af', 'aresample=async=1', '-c:a', 'aac', '-ac', '2', '-b:a', '160k',
+    // args.pre: ATSC 3.0 sound goes through ffmpeg-ac4 first (ac4.js); a helper that keeps failing is reported by args.pre.failed.
+    const proc = spawnPiped(this.ffmpeg(), ['-hide_banner', '-loglevel', 'error', '-nostats', '-progress', 'pipe:1', ...args, '-af', 'aresample=async=1', '-c:a', 'aac', '-ac', '2', '-b:a', '160k',
       '-f', 'hls', '-hls_time', String(SEG_S), '-hls_list_size', String(Math.round((s.minutes * 60) / SEG_S)), '-hls_flags', flags,
-      '-hls_segment_filename', path.join(s.dir, 'seg%06d.ts'), path.join(s.dir, 'live.m3u8')], { stdio: ['ignore', 'pipe', 'pipe'] });
+      '-hls_segment_filename', path.join(s.dir, 'seg%06d.ts'), path.join(s.dir, 'live.m3u8')], args.pre || null, { onHelperFailed: (e) => args.pre && args.pre.failed && args.pre.failed(e) });
     s.proc = proc;
     let err = '';
     const began = Date.now();
