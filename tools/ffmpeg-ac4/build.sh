@@ -29,11 +29,11 @@ if [ "$TARGET" = win ]; then
   CROSS=(--enable-cross-compile --target-os=mingw32 --arch=x86_64 --cross-prefix=x86_64-w64-mingw32- --extra-ldflags=-static)
 fi
 "$WORK/configure" "${CROSS[@]}" --disable-everything --disable-doc --disable-network --disable-autodetect \
-  --disable-ffplay --disable-ffprobe --disable-debug --enable-small \
+  --disable-ffplay --disable-ffprobe --disable-debug --enable-small --disable-x86asm \
   --enable-protocol=file,pipe --enable-demuxer=mpegts --enable-muxer=mpegts,null \
   --enable-parser=hevc,h264,mpegvideo,ac3,aac --enable-decoder=ac4 --enable-encoder=ac3 \
-  --enable-filter=aresample,aformat,anull --extra-version=garystv-ac4 >configure.log
-make -j"$(nproc)" >make.log
+  --enable-filter=aresample,aformat,anull --extra-version=garystv-ac4 >configure.log 2>&1 || { tail -30 configure.log ffbuild/config.log; exit 1; }
+make -j"$(nproc)" >make.log 2>&1 || { tail -40 make.log; exit 1; }
 EXE=ffmpeg; [ "$TARGET" = win ] && EXE=ffmpeg.exe
 cp "$EXE" "$OUT/${EXE/ffmpeg/ffmpeg-ac4}"
 cp "$HERE/README.md" "$OUT/" 2>/dev/null || true
