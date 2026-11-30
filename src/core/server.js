@@ -199,7 +199,7 @@ async function streamVideo(core, req, res, input, { live, seek = 0, key }) {
   const pre = preFor(plan, input, { live, seek, growing: input.growing });
   const args = ['-hide_banner', '-loglevel', 'error', ...decodeArgs(input, { live, seek, copy: plan.copy, silent: plan.silent }), ...plan.video,
     ...(live ? ['-af', 'aresample=async=1'] : []), '-c:a', 'aac', '-ac', '2', '-b:a', '160k', '-f', 'mpegts', 'pipe:1']; // seamless audio, as in timeshift.js
-  const proc = spawnPiped(ffmpeg, args, pre, { onHelperFailed: (e) => { if (ac4Tools.decoderTrouble(e) && ac4Tools.failed(key)) core.note(`AC-4 sound kept failing on ${input.title || key}, so it plays without sound: ${e}`); } });
+  const proc = spawnPiped(ffmpeg, args, pre, { onHelperFailed: (e, how) => { if (ac4Tools.decoderTrouble(e, how) && ac4Tools.failed(key)) core.note(`AC-4 sound kept failing on ${input.title || key}, so it plays without sound: ${e}`); } });
   let err = '';
   proc.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
   res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Cache-Control': 'no-store' });
@@ -343,8 +343,8 @@ function createServer(core) {
       const pre = preFor(plan, input, { live: true });
       const args = [...decodeArgs(input, { live: true, copy: plan.copy, silent: plan.silent }), ...plan.video];
       args.silent = plan.silent; // timeshift.js looks for a backup feed with sound
-      if (pre) args.pre = { ...pre, failed: (e) => {
-        if (!ac4Tools.decoderTrouble(e)) return; // the tuner stream dropped: retried as usual
+      if (pre) args.pre = { ...pre, failed: (e, how) => {
+        if (!ac4Tools.decoderTrouble(e, how)) return; // the tuner stream dropped: retried as usual
         if (ac4Tools.failed(key)) core.note(`AC-4 sound kept failing on ${input.title || channelId}, so it plays without sound (or from a backup feed): ${e}`);
       } };
       return args;
