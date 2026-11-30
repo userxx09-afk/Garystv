@@ -30,8 +30,8 @@ function helperArgs(url, { live = false, seek = 0, growing = false } = {}) {
     '-i', url, '-map', '0:v:0', '-map', '0:a:0', '-c:v', 'copy', '-c:a', 'ac3', '-b:a', '384k', '-f', 'mpegts', 'pipe:1'];
 }
 
-// A helper that stopped with an AC-4 decoding problem (not just a dropped tuner stream).
-const decoderTrouble = (stderr) => /ac-?4|assertion|decod/i.test(String(stderr || ''));
+// A helper that stopped with an AC-4 decoding problem, or before sending anything (not just a dropped tuner stream).
+const decoderTrouble = (stderr, { early = false } = {}) => early || /ac-?4|assertion|decod|protocol not found/i.test(String(stderr || ''));
 
 // Per channel: AC-4 decoding failures; 2 within 3 minutes and the channel plays silent until restart.
 const FAILS = 2, FAILS_MS = 3 * 60000;
@@ -46,19 +46,21 @@ function failed(key, now = Date.now()) {
 const isBroken = (key) => broken.has(key);
 
 // Starts ffmpeg; with pre ({ cmd, args }), the helper first, its output piped into ffmpeg's input.
-// The two live and die together. onHelperFailed(stderr): the helper stopped by itself with an error.
+// The two live and die together. onHelperFailed(stderr, { early }): the helper stopped by itself with an error.
 function spawnPiped(cmd, args, pre, { onHelperFailed = () => {} } = {}) {
   if (!pre) return spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   const helper = spawn(pre.cmd, pre.args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   const proc = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-  let err = '', ended = false;
+  let err = '', ended = false, sent = false;
   helper.stderr.on('data', (d) => { err = (err + d).slice(-1000); });
+  helper.stdout.once('data', () => { sent = true; });
   helper.stdout.on('error', () => {});
   proc.stdin.on('error', () => {}); // ffmpeg quit first (EPIPE)
   helper.stdout.pipe(proc.stdin);
   helper.on('error', (e) => { err = e.message; });
   helper.on('close', (code) => {
-    if (!ended && code !== 0) onHelperFailed(err.trim().split('\n').pop() || `exit ${code}`);
+    // early: it never sent anything (couldn't open the channel at all), which retrying won't fix.
+    if (!ended && code !== 0) onHelperFailed(err.trim().split('\n').pop() || `exit ${code}`, { early: !sent });
     // Its output ending is the end of ffmpeg's input, so ffmpeg finishes up and stops by itself.
   });
   proc.on('close', () => { ended = true; helper.kill('SIGKILL'); });

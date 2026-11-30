@@ -28,13 +28,15 @@ CROSS=()
 if [ "$TARGET" = win ]; then
   CROSS=(--enable-cross-compile --target-os=mingw32 --arch=x86_64 --cross-prefix=x86_64-w64-mingw32- --extra-ldflags=-static)
 fi
-"$WORK/configure" "${CROSS[@]}" --disable-everything --disable-doc --disable-network --disable-autodetect \
+"$WORK/configure" "${CROSS[@]}" --disable-everything --disable-doc --disable-autodetect \
   --disable-ffplay --disable-ffprobe --disable-debug --enable-small --disable-x86asm \
-  --enable-protocol=file,pipe --enable-demuxer=mpegts --enable-muxer=mpegts,null \
+  --enable-protocol=file,pipe,http,tcp --enable-demuxer=mpegts --enable-muxer=mpegts,null \
   --enable-parser=hevc,h264,mpegvideo,ac3,aac --enable-decoder=ac4 --enable-encoder=ac3 \
   --enable-filter=aresample,aformat,anull --extra-version=garystv-ac4 >configure.log 2>&1 || { tail -30 configure.log ffbuild/config.log; exit 1; }
 make -j"$(nproc)" >make.log 2>&1 || { tail -40 make.log; exit 1; }
 EXE=ffmpeg; [ "$TARGET" = win ] && EXE=ffmpeg.exe
 cp "$EXE" "$OUT/${EXE/ffmpeg/ffmpeg-ac4}"
+# The engine opens tuners over HTTP (http://<tuner>:5004/auto/v117.1): make sure that's built in.
+grep -qs 'CONFIG_HTTP_PROTOCOL 1' config.h config_components.h || { echo "ffmpeg-ac4 was built without HTTP"; exit 1; }
 cp "$HERE/README.md" "$OUT/" 2>/dev/null || true
 ls -la "$OUT"

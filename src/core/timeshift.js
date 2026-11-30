@@ -103,7 +103,7 @@ class Timeshift {
     // args.pre: ATSC 3.0 sound goes through ffmpeg-ac4 first (ac4.js); a helper that keeps failing is reported by args.pre.failed.
     const proc = spawnPiped(this.ffmpeg(), ['-hide_banner', '-loglevel', 'error', '-nostats', '-progress', 'pipe:1', ...args, '-af', 'aresample=async=1', '-c:a', 'aac', '-ac', '2', '-b:a', '160k',
       '-f', 'hls', '-hls_time', String(SEG_S), '-hls_list_size', String(Math.round((s.minutes * 60) / SEG_S)), '-hls_flags', flags,
-      '-hls_segment_filename', path.join(s.dir, 'seg%06d.ts'), path.join(s.dir, 'live.m3u8')], args.pre || null, { onHelperFailed: (e) => args.pre && args.pre.failed && args.pre.failed(e) });
+      '-hls_segment_filename', path.join(s.dir, 'seg%06d.ts'), path.join(s.dir, 'live.m3u8')], args.pre || null, { onHelperFailed: (e, how) => args.pre && args.pre.failed && args.pre.failed(e, how) });
     s.proc = proc;
     let err = '';
     const began = Date.now();

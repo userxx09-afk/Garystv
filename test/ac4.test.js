@@ -15,6 +15,7 @@ test('ac4: a decoding problem twice in 3 minutes gives up on that channel; a dro
   ac4._reset();
   assert.ok(ac4.decoderTrouble('Assertion n < 32 failed at libavcodec/ac4dec.c:1234'));
   assert.ok(!ac4.decoderTrouble('Error opening input files: Server returned 5XX Server Error reply'));
+  assert.ok(ac4.decoderTrouble('Error opening input files: Server returned 5XX Server Error reply', { early: true })); // never sent anything
   const t = Date.now();
   assert.equal(ac4.failed('a', t), false);
   assert.equal(ac4.failed('a', t + 4 * 60000), false); // the first one is too old
