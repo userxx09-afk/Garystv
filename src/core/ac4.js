@@ -6,6 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const { RECONNECT } = require('./hls');
 
 const EXE = process.platform === 'win32' ? 'ffmpeg-ac4.exe' : 'ffmpeg-ac4';
 
@@ -27,11 +28,19 @@ function helperArgs(url, { live = false, seek = 0, growing = false } = {}) {
     // AC-4 needs a little more of the stream than AC-3 to know its layout; 1 MB is about half a second.
     ...(live ? ['-probesize', '1000000', '-analyzeduration', '1000000', '-fflags', '+nobuffer'] : []),
     ...(growing ? ['-follow', '1', '-rw_timeout', '20000000'] : []),
+    ...(/^https?:/i.test(url) ? RECONNECT : []), // as the normal ffmpeg does for a channel
     '-i', url, '-map', '0:v:0', '-map', '0:a:0', '-c:v', 'copy', '-c:a', 'ac3', '-b:a', '384k', '-f', 'mpegts', 'pipe:1'];
 }
 
 // A helper that stopped with an AC-4 decoding problem, or before sending anything (not just a dropped tuner stream).
-const decoderTrouble = (stderr, { early = false } = {}) => early || /ac-?4|assertion|decod|protocol not found/i.test(String(stderr || ''));
+// The tuner saying no ("Server returned 5XX": ATSC 3.0 channels often fail to tune for a while) is
+// never the decoder's fault, so it doesn't count, however early.
+const TUNER = /server returned|connection (refused|reset|timed out)|timed out|i\/o error|end of file|network is unreachable/i;
+const decoderTrouble = (stderr, { early = false } = {}) => {
+  const e = String(stderr || '');
+  if (TUNER.test(e)) return false;
+  return early || /ac-?4|assertion|decod|protocol not found/i.test(e);
+};
 
 // Per channel: AC-4 decoding failures; 2 within 3 minutes and the channel plays silent until restart.
 const FAILS = 2, FAILS_MS = 3 * 60000;
