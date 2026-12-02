@@ -1096,7 +1096,7 @@ const SettingsView = {
   async windowsUpdates(pane, server) {
     let u;
     try { u = await api.get('/api/app-update'); } catch (e) { pane.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
-    const p = u.plan || { when: App.state.settings.autoUpdate === false ? 'ask' : 'scheduled', day: 'sun', h: 3, m: 0 };
+    const p = u.plan || { when: App.state.settings.autoUpdate === false ? 'ask' : 'scheduled', day: 'daily', h: 3, m: 0 };
     const days = [['sun', 'Sundays'], ['mon', 'Mondays'], ['tue', 'Tuesdays'], ['wed', 'Wednesdays'], ['thu', 'Thursdays'], ['fri', 'Fridays'], ['sat', 'Saturdays'], ['daily', 'Every day']];
     const clock = (h, m) => fmt.time(new Date(2000, 0, 1, h, m));
     const slot = `${(days.find(([k]) => k === p.day) || days[0])[1]} at ${clock(p.h, p.m)}`;
