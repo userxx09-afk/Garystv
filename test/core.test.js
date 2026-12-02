@@ -215,9 +215,10 @@ test('scheduler: a full plan records the same channel on another plan', () => {
 test('Updates: when they may go in, and which version is newer', () => {
   const { due, newer, lastSlot, plan } = require('../src/core/update-plan');
   const sun330 = new Date(2026, 10, 1, 3, 30); // a Sunday
-  assert.equal(due({}, sun330), true); // Sundays 3:00 by default, for two hours
+  assert.equal(due({}, sun330), true); // every day at 3:00 by default, for two hours
+  assert.equal(due({}, new Date(2026, 10, 4, 3, 30)), true); // a Wednesday too
   assert.equal(due({}, new Date(2026, 10, 1, 5, 30)), false);
-  assert.equal(due({}, new Date(2026, 10, 2, 3, 30)), false); // Monday
+  assert.equal(due({ updateDay: 'sun' }, new Date(2026, 10, 2, 3, 30)), false); // Monday, when Sundays was picked
   assert.equal(due({ updateDay: 'daily', updateTime: '23:30' }, new Date(2026, 10, 3, 0, 15)), true); // just past midnight
   assert.equal(due({ updatePlan: 'ask' }, sun330), false);
   assert.equal(due({ updatePlan: 'anytime' }, new Date(2026, 10, 4, 14)), true);

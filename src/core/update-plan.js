@@ -1,6 +1,6 @@
 // When updates go in (Settings > Updates), for the Windows app (src/app-updates.js) and the
 // home server (server-updates.js) alike:
-//   scheduled  at the day and time you picked (Sundays 3:00 AM unless changed), within two hours
+//   scheduled  at the day and time you picked (every day at 3:00 AM unless changed), within two hours
 //   anytime    as soon as it's downloaded
 //   ask        only when you choose Restart and update now
 // Either way only while nothing is recording or about to record and nobody is watching.
@@ -12,10 +12,10 @@ const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 function plan(s) {
   const when = s.updatePlan || (s.autoUpdate === false ? 'ask' : 'scheduled');
   const [h, m] = String(s.updateTime || '03:00').split(':').map(Number);
-  return { when, day: s.updateDay || 'sun', h: h || 0, m: m || 0 };
+  return { when, day: s.updateDay || 'daily', h: h || 0, m: m || 0 };
 }
 
-// The most recent chosen moment (this week's Sunday 3:00, or today's for every day), or null if it's not that day.
+// The most recent chosen moment (today's 3:00 for every day, or this week's Sunday 3:00 if a day was picked), or null if it's not that day.
 function lastSlot(p, now = new Date()) {
   const t = new Date(now); t.setHours(p.h, p.m, 0, 0);
   if (t > now) t.setDate(t.getDate() - 1);
