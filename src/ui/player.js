@@ -163,6 +163,7 @@ const Player = {
     if (kind === 'live' || id !== this.id) { this.passed = new Set(); this.prompted = null; } // a seek within the same recording keeps these
     this.stopStream();
     this.kind = kind; this.id = id; this.offset = offset; this.retries = 0;
+    this.stillT = -1; this.stillSince = Date.now(); // the frozen-movie watch (watchFreeze)
     this.rec = kind === 'rec' ? App.recordings.find((r) => r.id === id) : kind === 'vod' ? { ...item, id } : null;
     this.channel = kind === 'live' ? App.state.channels.find((c) => c.id === id) : null;
     if (kind === 'rec' && this.rec) this.duration = ((this.rec.finishedAt || Date.now()) - this.rec.recordedAt) / 1000;
@@ -230,10 +231,14 @@ const Player = {
     const video = $('#video'), session = this.session;
     // Absolute URL: mpegts.js fetches from a worker, which can't resolve relative paths.
     this.mp = mpegts.createPlayer({ type: 'mpegts', isLive: true, url: `${serverBase()}/stream/${kind}/${encodeURIComponent(id)}?t=${Math.floor(offset)}&v=${VIEWER}` },
-      { enableWorker: true, liveBufferLatencyChasing: false, lazyLoad: false });
+      { enableWorker: true, liveBufferLatencyChasing: false, lazyLoad: false, autoCleanupSourceBuffer: true });
     // The whole recording has arrived: once the picture reaches the end of it, it has finished.
     if (kind === 'rec') this.mp.on(mpegts.Events.LOADING_COMPLETE, () => { if (session === this.session) this.watchEnd(session); });
-    this.mp.on(mpegts.Events.ERROR, () => { if (session === this.session) this.showOsd(kind === 'vod' ? 'Could not play this. The provider may be busy; try again in a moment.' : 'Could not play this recording.'); });
+    this.mp.on(mpegts.Events.ERROR, () => {
+      if (session !== this.session) return;
+      if (kind === 'vod' && this.reconnectVod()) return;
+      this.showOsd(kind === 'vod' ? 'Could not play this. The provider may be busy; try again in a moment.' : 'Could not play this recording.');
+    });
     this.mp.attachMediaElement(video);
     this.mp.load();
     video.play().catch(() => {});
@@ -433,6 +438,29 @@ const Player = {
     api.put(`/api/recordings/${this.rec.id}`, { position: pos, watched: watched || this.rec.watched }).catch(() => {});
   },
 
+  // Movies and shows: the provider's server sometimes stops sending, and the picture froze for good
+  // (once for 5 minutes). Picture stuck while playing for 12s (25s before it first starts): pick up
+  // again from the same spot, up to MAX_RETRIES times in a row.
+  watchFreeze(v) {
+    const t = v.currentTime || 0;
+    if (v.paused || v.seeking || t !== this.stillT) {
+      if (t - this.stillT > 0 && t > 120) this.retries = 0; // playing fine again for a while
+      this.stillT = t; this.stillSince = Date.now();
+      return;
+    }
+    if (Date.now() - this.stillSince > (t > 0 ? 12000 : 25000)) this.reconnectVod();
+  },
+  // -> whether it reconnects (false once it has tried MAX_RETRIES times in a row).
+  reconnectVod() {
+    if (this.kind !== 'vod' || !this.rec || this.retries >= MAX_RETRIES) return false;
+    if (this.duration && this.position() > this.duration - 10) return false; // it reached the end
+    const tries = this.retries + 1;
+    this.play('vod', this.id, { offset: this.position(), item: this.rec });
+    this.retries = tries;
+    this.showOsd('The provider paused. Picking up where it stopped...');
+    return true;
+  },
+
   seek(delta) { if (this.rec) this.seekTo(this.position() + delta); },
   seekTo(to) { this.play(this.kind, this.rec.id, { offset: Math.max(0, this.duration ? Math.min(this.duration - 5, to) : to), item: this.rec }); },
 
@@ -459,6 +487,7 @@ const Player = {
       if (!$('#osd').classList.contains('hide')) this.paintBar();
       return;
     }
+    if (this.kind === 'vod') this.watchFreeze(v);
     const b = this.breakNow();
     const how = App.state.settings.commercialSkip || 'auto';
     if (!b || how === 'off' || v.paused) return;
