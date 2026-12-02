@@ -60,7 +60,7 @@ function readBody(req, limit = 1e6) {
 }
 
 // ffmpeg input, picture/sound selection and clean-up shared by the player stream and the live buffer.
-function decodeArgs(input, { live, seek = 0, copy = false, silent = false }) {
+function decodeArgs(input, { live, seek = 0, copy = false, silent = false, vod = false }) {
   const args = [];
   if (input.lavfi) args.push('-re', '-f', 'lavfi', '-i', input.lavfi, '-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=48000');
   else {
@@ -70,7 +70,9 @@ function decodeArgs(input, { live, seek = 0, copy = false, silent = false }) {
     const probe = HDHR_URL.test(input.url || '') && !input.pre ? '300000' : '1000000';
     if (live) args.push('-probesize', probe, '-analyzeduration', probe, '-fflags', '+nobuffer');
     // Recordings: real-time pace, but send the first 6s at once. (-re made every jump wait ~5s after -ss.)
-    else args.push('-readrate', '1', '-readrate_initial_burst', '6');
+    // Movies and shows come over the internet from the provider, whose server can pause for several
+    // seconds: send the first 30s at once so the TV keeps a 30s cushion (6s froze on every hiccup).
+    else args.push('-readrate', '1', '-readrate_initial_burst', vod ? '30' : '6');
     if (input.pre) args.push('-f', 'mpegts', '-i', 'pipe:0'); // from ffmpeg-ac4 (ac4.js), which opens the channel itself
     else {
       if (input.hls) args.push(...HLS_INPUT);
@@ -183,6 +185,11 @@ async function pictureOptions(core, codecs, keyEvery) {
   return { copy: false, video: ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-crf', '22', '-maxrate', '6M', '-bufsize', '12M', '-a53cc', '1', ...keys] };
 }
 
+// A converted picture's options at 4 Mbps instead of 6 (movies and shows; see streamVideo).
+function vodVideo(video) {
+  return video.map((a) => (a === '6M' ? '4M' : a === '12M' ? '8M' : a));
+}
+
 // The ffmpeg-ac4 helper for a plan that needs one ({ cmd, args }), else null. input gets .pre so decodeArgs reads the pipe.
 function preFor(plan, input, opts = {}) {
   if (!plan.ac4) return null;
@@ -192,12 +199,14 @@ function preFor(plan, input, opts = {}) {
 
 // Transcodes to H.264/AAC MPEG-TS that the built-in player can show. Over-the-air
 // TV is usually MPEG-2 (which browsers can't decode), so this is always needed.
-async function streamVideo(core, req, res, input, { live, seek = 0, key }) {
+async function streamVideo(core, req, res, input, { live, seek = 0, key, vod = false }) {
   const ffmpeg = findFfmpeg(core.settings);
   if (!ffmpeg) return send(res, 501, { error: 'ffmpeg is not installed, so the built-in player is unavailable.' });
   const plan = await videoPlan(core, input, key);
   const pre = preFor(plan, input, { live, seek, growing: input.growing });
-  const args = ['-hide_banner', '-loglevel', 'error', ...decodeArgs(input, { live, seek, copy: plan.copy, silent: plan.silent }), ...plan.video,
+  // Converted movies and shows (often small HEVC files, ~2 Mbps): 4 Mbps is plenty, and lighter on the TV's Wi-Fi than 6.
+  const video = vod && !plan.copy ? vodVideo(plan.video) : plan.video;
+  const args = ['-hide_banner', '-loglevel', 'error', ...decodeArgs(input, { live, seek, copy: plan.copy, silent: plan.silent, vod }), ...video,
     ...(live ? ['-af', 'aresample=async=1'] : []), '-c:a', 'aac', '-ac', '2', '-b:a', '160k', '-f', 'mpegts', 'pipe:1']; // seamless audio, as in timeshift.js
   const proc = spawnPiped(ffmpeg, args, pre, { onHelperFailed: (e, how) => { if (ac4Tools.decoderTrouble(e, how) && ac4Tools.failed(key)) core.note(`AC-4 sound kept failing on ${input.title || key}, so it plays without sound: ${e}`); } });
   let err = '';
@@ -678,7 +687,7 @@ function createServer(core) {
         const input = m[1] === 'vod' ? await vod.input(decodeURIComponent(m[2])) : playerInput(core, m[1], lease && lease.channel ? lease.channel.id : decodeURIComponent(m[2]));
         const key = input.url;
         if (input.url && /\.m3u8(\?|$)/i.test(input.url)) Object.assign(input, { url: await bestVariant(input.url), hls: true });
-        return streamVideo(core, req, res, input, { live: m[1] === 'live', seek: +q.t || 0, key });
+        return streamVideo(core, req, res, input, { live: m[1] === 'live', vod: m[1] === 'vod', seek: +q.t || 0, key });
       }
 
       // A video sent from a browser, as the request body (it can be gigabytes, so it isn't read into memory).
@@ -733,4 +742,4 @@ function leaseFor(core, req, kind, id) {
   return lease;
 }
 
-module.exports = { createServer, sourceTypes, _test: { videoPlan, decodeArgs, preFor } };
+module.exports = { createServer, sourceTypes, _test: { videoPlan, decodeArgs, preFor, vodVideo } };
