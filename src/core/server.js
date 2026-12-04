@@ -18,7 +18,7 @@ const { Sports } = require('./sports');
 const { Family } = require('./family');
 const hdhomerun = require('./sources/hdhomerun');
 const sourceTypes = require('./sources');
-const { Vod } = require('./vod');
+const { Vod, topRated } = require('./vod');
 const { Tmdb } = require('./tmdb');
 const { Images } = require('./images');
 const { ToolInstaller } = require('./installer');
@@ -27,6 +27,7 @@ const { Peers } = require('./peers');
 const { Sharing, remoteRecording } = require('./sharing');
 const { Arlo } = require('./arlo');
 const { Alexa } = require('./alexa');
+const { StreamQuality } = require('./stream-quality');
 
 const UI_DIR = path.join(__dirname, '..', 'ui');
 const VERSION = require('../../package.json').version;
@@ -364,6 +365,7 @@ function createServer(core) {
   const arlo = core.arlo = new Arlo(core, broadcast);
   const vod = core.vod = new Vod(core);
   const tmdb = core.tmdb = new Tmdb(core);
+  const quality = core.quality = new StreamQuality(core.store); // what played well here goes first
   const images = core.images = new Images(path.join(core.store.dir, 'images'), { ffmpeg: () => findFfmpeg(core.settings) });
   // Every few hours, the first screenful of every Movies and Shows category is looked up and its
   // posters kept, so a TV opening any category finds them already here. Gently: one category
@@ -389,12 +391,14 @@ function createServer(core) {
   // Movies and shows as the TVs get them: what TMDb already told this server filled in (a
   // poster the provider didn't have, the rating, the year), and the rest of the list looked
   // up in the background with its posters, so every TV app has the same details ready.
-  const withDetails = (kind, list) => {
+  const filled = (kind, v) => {
+    const t = tmdb.peek(kind, v.lookup || v.name, v.year);
+    return t && t.status === 'found' ? { ...v, poster: v.poster || t.poster, rating: v.rating || t.rating, year: v.year || t.year, ...(t.votes != null ? { votes: t.votes } : {}) } : v;
+  };
+  const withDetails = (kind, list, { rank = true } = {}) => {
     if (!Array.isArray(list)) return list;
-    const out = list.map((v) => {
-      const t = tmdb.peek(kind, v.lookup || v.name, v.year);
-      return t && t.status === 'found' ? { ...v, poster: v.poster || t.poster, rating: v.rating || t.rating, year: v.year || t.year } : v;
-    });
+    let out = list.map((v) => filled(kind, v));
+    if (rank) out = quality.rank(out);
     tmdb.warm(kind, out.slice(0, 300).map((v) => ({ name: v.lookup || v.name, year: v.year })));
     images.prefetch(out.slice(0, 120).map((v) => v.poster));
     return out;
@@ -453,6 +457,15 @@ function createServer(core) {
     ['PUT', '/api/vod/progress/:id', (q, b, p) => vod.saveProgress(decodeURIComponent(p.id), b)],
     ['PUT', '/api/vod/watched/:id', (q, b, p) => vod.markWatched(decodeURIComponent(p.id), String(b.showId || ''), b.on !== false)],
     ['GET', '/api/vod/:kind/categories', (q, b, p) => vod.categories(p.kind)],
+    // Movies/Shows > Top rated: the whole library, best rated first, within the years asked.
+    ['GET', '/api/vod/:kind/top', async (q, b, p) => {
+      const all = (await vod.library(p.kind)).map((x) => filled(p.kind, x.v));
+      const tiers = quality.all;
+      const best = topRated(all, { from: q.from, to: q.to, min: q.min, tier: (v) => quality.tier(v.id, tiers) });
+      // Still best rated first, but what didn't play here drops to the bottom.
+      const marked = best.map((v) => ({ ...v, q: quality.tier(v.id, tiers) }));
+      return withDetails(p.kind, [...marked.filter((v) => v.q >= 0), ...marked.filter((v) => v.q < 0)], { rank: false });
+    }],
     ['GET', '/api/vod/:kind/category/:id', (q, b, p) => vod.items(p.kind, decodeURIComponent(p.id)).then((l) => withDetails(p.kind, l))],
     // With ids or start/count, part of it ({ total, rows }); without, all of it (older TV apps).
     ['GET', '/api/guide', (q) => {
@@ -470,7 +483,13 @@ function createServer(core) {
     ['POST', '/api/import', (q, b) => core.importer.addPath(b)],
     // Download a movie, an episode or a show from the provider's archive into My Recordings (importer.js).
     ['POST', '/api/download', (q, b) => core.importer.addDownload(b.id, b.item)],
-    ['GET', '/api/search', (q) => core.search(q.q)],
+    ['GET', '/api/search', (q) => {
+      // Channels that played well here first; the same show on two channels, the better one first.
+      const r = core.search(q.q), tiers = quality.all, t = (id) => quality.tier(id, tiers);
+      return { ...r, channels: quality.rank(r.channels), programs: r.programs.sort((a, b) => a.start - b.start || t(b.channelId) - t(a.channelId)) };
+    }],
+    // How a viewing went (player.js): good | choppy | failed. An episode counts for its show too.
+    ['POST', '/api/streams/result', (q, b) => { const r = quality.report(b.id, b.outcome); if (b.showId) quality.report(b.showId, b.outcome); return r; }],
     ['PUT', '/api/settings', (q, b) => core.updateSettings(b)],
     // Where recordings are saved (storage.js): network storage, or back to this computer.
     ['POST', '/api/storage/network', (q, b) => core.storage.connect(b)],

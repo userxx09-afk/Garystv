@@ -47,7 +47,11 @@ const Health = {
     v.addEventListener('playing', () => {
       const s = this.s;
       if (!s) return;
-      if (!s.playing) { s.playing = true; s.c.startupMs = Date.now() - s.started; }
+      if (!s.playing) {
+        s.playing = true; s.c.startupMs = Date.now() - s.started;
+        // Two minutes in: did it play well? (What played well goes first in Movies, Shows and Search.)
+        if (s.rate) s.goodTimer = setTimeout(() => { if (s === this.s) this.verdict(s.c.stalls > 4 || s.c.stallMs > 20000 ? 'choppy' : 'good'); }, 120000);
+      }
       this.endStall();
     });
     v.addEventListener('seeking', () => { if (this.s) { this.s.seekAt = Date.now(); this.s.stallAt = 0; } });
@@ -76,12 +80,23 @@ const Health = {
     if (s.stallBuf >= 1.5) s.c.stallsWithBuffer++; // video was waiting on the TV, yet it still froze
   },
 
-  begin(kind, id, name) {
+  // How this viewing went, once, for the engine's ranking (core/stream-quality.js).
+  verdict(outcome) {
+    const s = this.s;
+    if (!s || !s.rate || s.verdict) return;
+    s.verdict = outcome;
+    api.post('/api/streams/result', { id: s.id, showId: s.showId || '', outcome }).catch(() => {});
+  },
+
+  begin(kind, id, name, showId) {
     this.end();
     this.hook();
-    this.s = { sid: Math.random().toString(36).slice(2, 14) || 'x0000', kind, id, name, started: Date.now(), playing: false, seekAt: 0, stallAt: 0, stallBuf: 0, lastStall: 0, told: null, q0: this.quality(),
+    this.s = { rate: kind === 'vod' || kind === 'live', showId, verdict: null, busy: false, sid: Math.random().toString(36).slice(2, 14) || 'x0000', kind, id, name, started: Date.now(), playing: false, seekAt: 0, stallAt: 0, stallBuf: 0, lastStall: 0, told: null, q0: this.quality(),
       c: { stalls: 0, stallMs: 0, stallsWithBuffer: 0, fragLoads: 0, slowFrags: 0, fragErrors: 0, mediaErrors: 0, fatal: 0, kbpsMin: 0, appErrors: 0, startupMs: 0 } };
     this.s.timer = setInterval(() => this.send(false), 15000);
+    // Not playing after 45 seconds (reconnects and all): it didn't play. Not when every plan was busy.
+    const s = this.s;
+    if (s.rate) s.failTimer = setTimeout(() => { if (s === this.s && !s.playing && !s.busy) this.verdict('failed'); }, 45000);
   },
 
   // hls.js (live TV): how long each 2-second piece took to download, and download errors.
@@ -98,7 +113,8 @@ const Health = {
       if (kbps > 0 && (!s.c.kbpsMin || kbps < s.c.kbpsMin)) s.c.kbpsMin = Math.round(kbps);
     });
     hls.on(Hls.Events.ERROR, (ev, d) => {
-      if (s !== this.s || (d.response && d.response.code === 409)) return; // 409: every plan busy, not a playback problem
+      if (s !== this.s) return;
+      if (d.response && d.response.code === 409) { s.busy = true; return; } // 409: every plan busy, not a playback problem
       if (/^(frag|level|manifest)(Load(Error|TimeOut)|ParsingError)$/.test(d.details)) s.c.fragErrors++;
       else if (d.type === Hls.ErrorTypes.MEDIA_ERROR && d.details !== 'bufferStalledError' && d.details !== 'bufferNudgeOnStall') s.c.mediaErrors++;
       if (d.fatal) s.c.fatal++;
@@ -122,7 +138,11 @@ const Health = {
 
   end() {
     if (!this.s) return;
-    clearInterval(this.s.timer);
+    const s = this.s, long = Date.now() - s.started;
+    clearInterval(s.timer); clearTimeout(s.failTimer); clearTimeout(s.goodTimer);
+    // Given up on: waited 20s+ and it never started, or it stuttered a lot before two minutes.
+    if (!s.playing && long > 20000 && !s.busy) this.verdict('failed');
+    else if (s.playing && long > 60000 && s.c.stalls + (s.stallAt ? 1 : 0) > 4) this.verdict('choppy');
     if (this.s.playing) this.send(true);
     this.s = null;
   },
@@ -169,7 +189,7 @@ const Player = {
     if (kind === 'rec' && this.rec) this.duration = ((this.rec.finishedAt || Date.now()) - this.rec.recordedAt) / 1000;
     if (kind === 'vod') this.duration = this.rec.duration || 0; // 0: the provider didn't say
     if (this.channel) { App.lastChannel = id; try { localStorage.setItem('gtv.lastChannel', id); } catch (_) { /* private mode */ } App.noteRecent(id); }
-    Health.begin(kind, id, this.channel ? [this.channel.number, this.channel.name].filter(Boolean).join(' ') : this.rec ? this.rec.title : id);
+    Health.begin(kind, id, this.channel ? [this.channel.number, this.channel.name].filter(Boolean).join(' ') : this.rec ? this.rec.title : id, (this.rec && this.rec.showId) || '');
     if (kind === 'live') this.playLive(id);
     else this.playRec(kind, id, offset);
     if (this.ccTrack) for (const c of [...(this.ccTrack.cues || [])]) this.ccTrack.removeCue(c);

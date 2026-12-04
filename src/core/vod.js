@@ -68,9 +68,8 @@ class Vod {
   // Titles anywhere in the library with a word starting with each word typed, best match first.
   // The whole list is read once (it can be tens of thousands) and kept like a category.
   // Adult titles are left out (they're still in their own category).
-  async search(kind, q) {
-    const want = wordsOf(q).join(' ');
-    if (!want) return [];
+  // Every movie or show from every provider (no adult titles), as [{ v, words }].
+  async library(kind) {
     const catAction = kind === 'shows' ? 'get_series_categories' : 'get_vod_categories';
     const load = async (src) => {
       const [cats, list] = await Promise.all([this.call(src, catAction), this.call(src, listAction(kind))]);
@@ -80,6 +79,13 @@ class Vod {
     };
     const lists = await Promise.all(this.providers().map((src) => this.cached(`${kind}:all:${src.id}`, () => load(src))
       .catch((e) => { this.core.note(`${src.name}: ${kind}: ${e.message}`); return []; })));
+    return lists.flat();
+  }
+
+  async search(kind, q) {
+    const want = wordsOf(q).join(' ');
+    if (!want) return [];
+    const lists = [await this.library(kind)];
     const each = want.split(' ').map((w) => ` ${w}`);
     const score = (w) => (w === ` ${want}` ? 0 : w.startsWith(` ${want}`) ? 1 : 2);
     return lists.flat().filter((x) => each.every((w) => x.words.includes(w)))
@@ -238,4 +244,19 @@ function year(v) {
 }
 function rating(v) { const r = parseFloat(v.rating); return r > 0 ? Math.round(r * 10) / 10 : null; }
 
-module.exports = { Vod, clean, wordsOf, nextEpisode };
+// The best-rated titles, for Movies/Shows > Top rated. items: [{ name, year, rating, votes? }]
+// (votes: how many rated it on TMDb, when known). from/to: release years; min: lowest rating.
+// Titles with no rating, or rated by only a handful of people, are left out, and a title the
+// provider lists twice (HD and 4K, two categories) shows once.
+// tier(v): 1 played well here, -1 didn't, 0 not tried; picks which copy of a title is kept.
+function topRated(items, { from, to, min, limit = 200, tier = () => 0 } = {}) {
+  const seen = new Set();
+  return items
+    .filter((v) => v.rating > 0 && v.rating >= (+min || 0) && !(v.votes != null && v.votes < 50))
+    .filter((v) => (!+from || +v.year >= +from) && (!+to || (+v.year && +v.year <= +to)))
+    .sort((a, b) => b.rating - a.rating || (b.votes || 0) - (a.votes || 0) || (+b.year || 0) - (+a.year || 0) || tier(b) - tier(a))
+    .filter((v) => { const k = `${wordsOf(v.name).join(' ')}|${v.year || ''}`; if (seen.has(k)) return false; seen.add(k); return true; })
+    .slice(0, limit);
+}
+
+module.exports = { Vod, clean, wordsOf, nextEpisode, topRated };

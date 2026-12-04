@@ -138,3 +138,20 @@ test('Shows: finished episodes are remembered and the next one goes on Continue 
     assert.equal(vod.continueList().length, 0);
   } finally { fs2.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('Top rated: best first, within the years and rating asked, no thin or repeated ones', () => {
+  const { topRated } = require('../src/core/vod');
+  const items = [
+    { name: 'Good Old', year: '1994', rating: 8.8 },
+    { name: 'Great New', year: '2025', rating: 9.1, votes: 4000 },
+    { name: 'Great New', year: '2025', rating: 9.1 }, // the 4K copy
+    { name: 'Tiny Cult Film', year: '2024', rating: 9.9, votes: 3 },
+    { name: 'No Rating', year: '2020' },
+    { name: 'Okay', year: '2011', rating: 6.2 },
+    { name: 'No Year', rating: 7.5 },
+  ];
+  assert.deepEqual(topRated(items).map((v) => v.name), ['Great New', 'Good Old', 'No Year', 'Okay']);
+  assert.deepEqual(topRated(items, { from: 1990, to: 1999 }).map((v) => v.name), ['Good Old']);
+  assert.deepEqual(topRated(items, { from: 2000 }).map((v) => v.name), ['Great New', 'Okay']);
+  assert.deepEqual(topRated(items, { min: 7 }).map((v) => v.name), ['Great New', 'Good Old', 'No Year']);
+});

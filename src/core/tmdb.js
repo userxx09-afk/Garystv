@@ -255,6 +255,7 @@ class Tmdb {
       title: (tv ? m.name : m.title) || title,
       year: date ? date.slice(0, 4) : '',
       rating: m.vote_count > 0 && m.vote_average ? Math.round(m.vote_average * 10) / 10 : null,
+      votes: m.vote_count || 0, // how many rated it: a 9.5 from 3 people isn't a top pick
       overview: m.overview || '',
       poster: m.poster_path ? IMG + m.poster_path : '',
       confidence: Math.round(best.score * 100) / 100,
