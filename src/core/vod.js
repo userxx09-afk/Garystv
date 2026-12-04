@@ -248,12 +248,13 @@ function rating(v) { const r = parseFloat(v.rating); return r > 0 ? Math.round(r
 // (votes: how many rated it on TMDb, when known). from/to: release years; min: lowest rating.
 // Titles with no rating, or rated by only a handful of people, are left out, and a title the
 // provider lists twice (HD and 4K, two categories) shows once.
-function topRated(items, { from, to, min, limit = 200 } = {}) {
+// tier(v): 1 played well here, -1 didn't, 0 not tried; picks which copy of a title is kept.
+function topRated(items, { from, to, min, limit = 200, tier = () => 0 } = {}) {
   const seen = new Set();
   return items
     .filter((v) => v.rating > 0 && v.rating >= (+min || 0) && !(v.votes != null && v.votes < 50))
     .filter((v) => (!+from || +v.year >= +from) && (!+to || (+v.year && +v.year <= +to)))
-    .sort((a, b) => b.rating - a.rating || (b.votes || 0) - (a.votes || 0) || (+b.year || 0) - (+a.year || 0))
+    .sort((a, b) => b.rating - a.rating || (b.votes || 0) - (a.votes || 0) || (+b.year || 0) - (+a.year || 0) || tier(b) - tier(a))
     .filter((v) => { const k = `${wordsOf(v.name).join(' ')}|${v.year || ''}`; if (seen.has(k)) return false; seen.add(k); return true; })
     .slice(0, limit);
 }

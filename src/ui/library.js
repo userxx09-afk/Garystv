@@ -228,7 +228,7 @@ function libraryView(kind) {
         return;
       }
       box.innerHTML = all.slice(0, this.shown).map((v) => `<div class="poster nav" data-key="p-${esc(v.id)}" data-item="${esc(v.id)}">${this.isFav(v.id) ? '<span class="pfav">★</span>' : ''}${img(v.poster, v.name)}
-          <div class="pt">${esc(v.name)}</div><div class="ps">${[v.year, v.rating ? `★ ${v.rating}` : ''].filter(Boolean).join(' · ')}</div></div>`).join('')
+          <div class="pt">${esc(v.name)}</div><div class="ps">${[v.q > 0 ? '✓ Plays well' : v.q < 0 ? '⚠ Didn\'t play well' : '', v.year, v.rating ? `★ ${v.rating}` : ''].filter(Boolean).join(' · ')}</div></div>`).join('')
         + (all.length > this.shown ? `<div class="poster more nav" data-key="more" id="more"><div class="pt">More (${all.length - this.shown} left)</div></div>` : '');
       $$('[data-item]', box).forEach((el) => {
         const v = () => all.find((x) => x.id === el.dataset.item);
