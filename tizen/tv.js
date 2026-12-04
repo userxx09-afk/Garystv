@@ -299,6 +299,7 @@
   // ---------- connect screen ----------
   const connect = {
     open: false, el: null, found: [], focus: 0,
+    taps: [], toSettings: false, // three quick OKs (or taps) on the logo: open Settings once connected
 
     show(message) {
       this.open = true;
@@ -308,7 +309,7 @@
       this.el.id = 'connect';
       this.el.innerHTML = `
         <div class="cx">
-          <img src="logo.jpg" alt="" class="cx-logo">
+          <button class="cx-f cx-logo-btn" id="cxLogo" aria-label="GarysTV"><img src="logo.jpg" alt="" class="cx-logo"></button>
           <h1>Garys<span>TV</span></h1>
           <p class="cx-msg">${message || 'Looking for GarysTV on your home network...'}</p>
           <div class="cx-list" id="cxList"></div>
@@ -322,7 +323,8 @@
       document.body.appendChild(this.el);
       this.el.querySelector('#cxGo').onclick = () => this.tryAddress(this.el.querySelector('#cxAddr').value);
       this.el.querySelector('#cxScan').onclick = () => this.search();
-      this.setFocus(0);
+      this.el.querySelector('#cxLogo').onclick = () => this.logoTap();
+      this.setFocus(1);
       this.search();
     },
 
@@ -370,14 +372,31 @@
         b.innerHTML = `<b>${hit.name.replace(/[<>&]/g, '')}</b><small>${hit.server ? 'Home server (always on)' : 'Windows PC'} · ${hit.base.replace(/^https?:\/\//, '')}</small>`;
         b.onclick = () => this.done(hit.base);
         if (hit.server) list.prepend(b); else list.appendChild(b); // the always-on server first
-        if (this.found.length === 1) this.setFocus(0);
+        if (this.found.length === 1) this.setFocus(1);
         // The one this TV was on before, at its new address: no need to ask.
         if (!picked && this.open && sameName(hit.name, want)) { picked = true; msg.textContent = `Found ${hit.name}. Connecting...`; this.done(hit.base, hit.name); }
       });
       if (!this.open || picked) return;
       if (found.length === 1) { msg.textContent = `Found ${found[0].name}. Connecting...`; return this.done(found[0].base, found[0].name); } // the usual home: one PC, no question to ask
       msg.textContent = found.length ? 'Pick your GarysTV:' : "GarysTV wasn't found. Type its address below, or check the steps at the bottom.";
-      if (!found.length) this.setFocus(0);
+      if (!found.length) this.setFocus(1);
+    },
+
+    // Three OKs on the logo within 2 seconds: go to Settings. Connects to the GarysTV shown first in
+    // the list (else the saved or typed address) and opens on Settings. If none is found yet, Settings
+    // opens as soon as one is.
+    logoTap() {
+      const now = Date.now();
+      this.taps = this.taps.filter((t) => now - t < 2000).concat(now);
+      if (this.taps.length < 3) return;
+      this.taps = [];
+      this.toSettings = true;
+      const msg = this.el.querySelector('.cx-msg');
+      const first = this.el.querySelector('.cx-pc');
+      if (first) { msg.textContent = 'Opening Settings...'; return first.click(); }
+      const typed = this.el.querySelector('#cxAddr').value.trim();
+      if (typed) return this.tryAddress(typed);
+      msg.textContent = "Settings will open as soon as GarysTV is found. Pick it below or type its address.";
     },
 
     async tryAddress(value) {
@@ -391,6 +410,7 @@
     },
 
     done(base, name) {
+      if (this.toSettings) history.replaceState(history.state, '', '#settings'); // app.js opens the screen named here
       store.set(base);
       if (name) store.setName(name);
       this.open = false;
