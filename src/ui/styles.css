@@ -297,6 +297,10 @@ html.tv .osd-btns { display: none; } /* the remote's buttons do these on the TV 
 .vod-panel .is { color: var(--muted); font-size: .92rem; }
 .library .cats .item { padding: .6rem .9rem; }
 .library .cats .item.picked:not(.focus) { border-color: var(--line); background: var(--panel2); }
+.pcol { min-height: 0; display: flex; flex-direction: column; gap: .6rem; }
+.pcol .posters { flex: 1; }
+.vfilters { display: flex; flex-wrap: wrap; gap: .5rem; }
+.vfilters:empty { display: none; }
 .posters { min-height: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: 1rem; align-content: start; padding: .3rem; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 .poster { border-radius: .6rem; background: var(--panel); border: 2px solid transparent; padding: .45rem; cursor: pointer; transition: transform .12s; min-width: 0; }
 .poster.focus { transform: scale(1.04); }

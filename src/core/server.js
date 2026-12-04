@@ -18,7 +18,7 @@ const { Sports } = require('./sports');
 const { Family } = require('./family');
 const hdhomerun = require('./sources/hdhomerun');
 const sourceTypes = require('./sources');
-const { Vod } = require('./vod');
+const { Vod, topRated } = require('./vod');
 const { Tmdb } = require('./tmdb');
 const { Images } = require('./images');
 const { ToolInstaller } = require('./installer');
@@ -389,12 +389,13 @@ function createServer(core) {
   // Movies and shows as the TVs get them: what TMDb already told this server filled in (a
   // poster the provider didn't have, the rating, the year), and the rest of the list looked
   // up in the background with its posters, so every TV app has the same details ready.
+  const filled = (kind, v) => {
+    const t = tmdb.peek(kind, v.lookup || v.name, v.year);
+    return t && t.status === 'found' ? { ...v, poster: v.poster || t.poster, rating: v.rating || t.rating, year: v.year || t.year, ...(t.votes != null ? { votes: t.votes } : {}) } : v;
+  };
   const withDetails = (kind, list) => {
     if (!Array.isArray(list)) return list;
-    const out = list.map((v) => {
-      const t = tmdb.peek(kind, v.lookup || v.name, v.year);
-      return t && t.status === 'found' ? { ...v, poster: v.poster || t.poster, rating: v.rating || t.rating, year: v.year || t.year } : v;
-    });
+    const out = list.map((v) => filled(kind, v));
     tmdb.warm(kind, out.slice(0, 300).map((v) => ({ name: v.lookup || v.name, year: v.year })));
     images.prefetch(out.slice(0, 120).map((v) => v.poster));
     return out;
@@ -453,6 +454,11 @@ function createServer(core) {
     ['PUT', '/api/vod/progress/:id', (q, b, p) => vod.saveProgress(decodeURIComponent(p.id), b)],
     ['PUT', '/api/vod/watched/:id', (q, b, p) => vod.markWatched(decodeURIComponent(p.id), String(b.showId || ''), b.on !== false)],
     ['GET', '/api/vod/:kind/categories', (q, b, p) => vod.categories(p.kind)],
+    // Movies/Shows > Top rated: the whole library, best rated first, within the years asked.
+    ['GET', '/api/vod/:kind/top', async (q, b, p) => {
+      const all = (await vod.library(p.kind)).map((x) => filled(p.kind, x.v));
+      return withDetails(p.kind, topRated(all, { from: q.from, to: q.to, min: q.min }));
+    }],
     ['GET', '/api/vod/:kind/category/:id', (q, b, p) => vod.items(p.kind, decodeURIComponent(p.id)).then((l) => withDetails(p.kind, l))],
     // With ids or start/count, part of it ({ total, rows }); without, all of it (older TV apps).
     ['GET', '/api/guide', (q) => {

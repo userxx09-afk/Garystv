@@ -6,12 +6,31 @@
 /* global App, Player, SearchView, Watch */
 const PAGE = 60; // posters drawn at a time; "More" adds the next lot (TVs slow down with thousands)
 
+// The filters above the posters: release year, lowest rating, and the order.
+const THIS_YEAR = new Date().getFullYear();
+const YEARS = [
+  { id: '', label: 'Any year' },
+  { id: 'y0', label: `This year (${THIS_YEAR})`, from: THIS_YEAR, to: THIS_YEAR },
+  { id: 'y1', label: `Last year (${THIS_YEAR - 1})`, from: THIS_YEAR - 1, to: THIS_YEAR - 1 },
+  { id: 'y5', label: `Last 5 years (${THIS_YEAR - 4}-${THIS_YEAR})`, from: THIS_YEAR - 4, to: THIS_YEAR },
+  ...[2020, 2010, 2000, 1990, 1980].map((d) => ({ id: `d${d}`, label: `${d}s`, from: d, to: d + 9 })),
+  { id: 'old', label: 'Before 1980', from: 0, to: 1979 },
+];
+const RATINGS = [{ min: 0, label: 'Any rating' }, ...[9, 8, 7, 6, 5].map((n) => ({ min: n, label: `★ ${n} and up` }))];
+const SORTS = [
+  { id: '', label: 'Newest added' },
+  { id: 'rating', label: 'Highest rated' },
+  { id: 'new', label: 'Newest release' },
+  { id: 'old', label: 'Oldest release' },
+  { id: 'az', label: 'A to Z' },
+];
+
 function libraryView(kind) {
   const movies = kind === 'movies';
   const view = {
     title: movies ? 'Movies' : 'Shows',
     hints: [['←→↑↓', 'Move'], ['OK', movies ? 'Watch' : 'Open'], ['M', 'Menu'], ['Esc', 'Back']],
-    cats: null, catId: null, items: {}, shown: PAGE, info: null, show: null, fromElsewhere: false, season: null, loadTimer: null, infoTimer: null, looked: new Map(),
+    cats: null, catId: null, items: {}, shown: PAGE, flt: loadFilters(kind), info: null, show: null, fromElsewhere: false, season: null, loadTimer: null, infoTimer: null, looked: new Map(),
 
     // TMDb's answer for a title -> { status: found | none | nokey | error, ... }. Kept for this visit.
     tmdb(name, year) {
@@ -94,11 +113,11 @@ function libraryView(kind) {
       }
       if (!this.cats.length) { root.innerHTML = `<div class="empty">Your IPTV provider didn't list any ${kind}. It may not include them, or it didn't answer; try again later.</div>`; return; }
       const cont = this.continueItems();
-      const cats = [...(cont.length ? [{ id: 'continue', name: '▶ Continue watching' }] : []), ...(this.favItems().length ? [{ id: 'favorites', name: '★ Favorites' }] : []), ...this.cats];
+      const cats = [...(cont.length ? [{ id: 'continue', name: '▶ Continue watching' }] : []), ...(this.favItems().length ? [{ id: 'favorites', name: '★ Favorites' }] : []), { id: 'top', name: '🏆 Top rated' }, ...this.cats];
       root.innerHTML = `
         <div class="library">
           <div class="list cats">${cats.map((c) => `<div class="item nav${c.id === this.catId ? ' picked' : ''}" data-key="c-${esc(c.id)}" data-cat="${esc(c.id)}"><div class="main"><div class="t">${esc(c.name)}</div></div></div>`).join('')}</div>
-          <div class="posters" id="posters"></div>
+          <div class="pcol"><div class="vfilters" id="vfilters"></div><div class="posters" id="posters"></div></div>
           <div class="vod-panel" id="vodInfo"><div class="is">Highlight a title to see what it's about.</div></div>
         </div>`;
       $$('[data-cat]', root).forEach((el) => {
@@ -106,26 +125,87 @@ function libraryView(kind) {
         // Highlighting a category shows it after a moment, so scrolling down the list stays quick.
         el._onFocus = () => { clearTimeout(this.loadTimer); this.loadTimer = setTimeout(() => this.pick(el.dataset.cat), 450); };
       });
-      if (this.catId === 'continue' || this.catId === 'favorites' || this.items[this.catId]) this.paintPosters(); else this.pick(this.catId);
+      if (this.catId === 'continue' || this.catId === 'favorites' || this.items[this.itemsKey(this.catId)]) this.paintPosters(); else this.pick(this.catId);
     },
 
     async pick(catId, focusFirst) {
-      if (catId === this.catId && $('#posters').dataset.cat === catId) { if (focusFirst) Nav.focus($('#posters .nav')); return; }
+      const loaded = catId === 'continue' || catId === 'favorites' || this.items[this.itemsKey(catId)];
+      if (catId === this.catId && $('#posters').dataset.cat === catId && loaded) { if (focusFirst) Nav.focus($('#posters .nav')); return; }
       if (catId !== this.catId) { this.catId = catId; this.shown = PAGE; }
       $$('[data-cat]').forEach((el) => el.classList.toggle('picked', el.dataset.cat === catId));
-      if (catId !== 'continue' && catId !== 'favorites' && !this.items[catId]) {
-        $('#posters').innerHTML = '<div class="empty">Loading...</div>';
-        try { this.items[catId] = await api.get(`/api/vod/${kind}/category/${encodeURIComponent(catId)}`); } catch (e) { $('#posters').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
-        if (this.catId !== catId || App.view !== this) return; // moved on meanwhile
+      const key = this.itemsKey(catId);
+      if (catId !== 'continue' && catId !== 'favorites' && !this.items[key]) {
+        this.paintBar();
+        $('#posters').innerHTML = `<div class="empty">${catId === 'top' ? `Finding the best-rated ${kind}...` : 'Loading...'}</div>`;
+        try { this.items[key] = await api.get(catId === 'top' ? this.topUrl() : `/api/vod/${kind}/category/${encodeURIComponent(catId)}`); } catch (e) { $('#posters').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+        if (this.catId !== catId || App.view !== this || this.itemsKey(catId) !== key) return; // moved on meanwhile
       }
       this.paintPosters();
       if (focusFirst) Nav.focus($('#posters .nav'));
+    },
+
+    // Top rated is the whole library, so its years and rating are picked on the server.
+    itemsKey(catId) { return catId === 'top' ? `top|${this.flt.year}|${this.flt.min}` : catId; },
+    topUrl() {
+      const y = YEARS.find((x) => x.id === this.flt.year) || YEARS[0];
+      return `/api/vod/${kind}/top?from=${y.from || ''}&to=${y.to || ''}&min=${this.flt.min || ''}`;
+    },
+    filtersOn() { return !!(this.flt.year || this.flt.min || this.flt.sort); },
+
+    // The list with the year, rating and order picked above the posters.
+    filtered(all) {
+      const y = YEARS.find((x) => x.id === this.flt.year);
+      let out = all.filter((v) => (!y || !y.id || (+v.year && +v.year >= y.from && +v.year <= y.to)) && (!this.flt.min || (v.rating || 0) >= this.flt.min));
+      const sort = {
+        rating: (a, b) => (b.rating || 0) - (a.rating || 0),
+        new: (a, b) => (+b.year || 0) - (+a.year || 0),
+        old: (a, b) => (+a.year || 9999) - (+b.year || 9999),
+        az: (a, b) => String(a.name).localeCompare(String(b.name), undefined, { numeric: true }),
+      }[this.flt.sort];
+      if (sort) out = [...out].sort(sort);
+      return out;
+    },
+
+    // Year / Rating / Sort buttons above the posters (not for Continue watching).
+    paintBar() {
+      const bar = $('#vfilters');
+      if (!bar) return;
+      if (this.catId === 'continue') { bar.innerHTML = ''; return; }
+      const y = YEARS.find((x) => x.id === this.flt.year) || YEARS[0];
+      const r = RATINGS.find((x) => x.min === this.flt.min) || RATINGS[0];
+      const o = SORTS.find((x) => x.id === this.flt.sort) || SORTS[0];
+      const top = this.catId === 'top';
+      bar.innerHTML = `<span class="chip nav${this.flt.year ? ' on' : ''}" data-key="f-year" data-flt="year">📅 ${esc(y.label)}</span>`
+        + `<span class="chip nav${this.flt.min ? ' on' : ''}" data-key="f-min" data-flt="min">★ ${esc(r.min ? `${r.min} and up` : r.label)}</span>`
+        + `<span class="chip nav${this.flt.sort ? ' on' : ''}" data-key="f-sort" data-flt="sort">⇅ ${esc(top && !this.flt.sort ? 'Best rated first' : o.label)}</span>`
+        + (this.filtersOn() ? '<span class="chip nav" data-key="f-clear" data-flt="clear">✕ Clear</span>' : '');
+      $$('[data-flt]', bar).forEach((el) => { el.onclick = () => this.pickFilter(el.dataset.flt); });
+    },
+
+    async pickFilter(which) {
+      let v;
+      if (which === 'clear') v = null;
+      else if (which === 'year') v = await Modal.menu('Release year', '', YEARS.map((x) => ({ label: x.label, value: x.id || 'any', cls: x.id === this.flt.year ? 'primary' : '' })));
+      else if (which === 'min') v = await Modal.menu('Rating', '<div class="s">Ratings are out of 10 (TMDb or your provider). Titles with no rating are hidden when one is picked.</div>', RATINGS.map((x) => ({ label: x.label, value: `r${x.min}`, cls: x.min === this.flt.min ? 'primary' : '' })));
+      else v = await Modal.menu('Sort by', '', SORTS.map((x) => ({ label: x.id || this.catId !== 'top' ? x.label : 'Best rated first', value: x.id || 'normal', cls: x.id === this.flt.sort ? 'primary' : '' })));
+      if (v === undefined || (v === null && which !== 'clear')) { Nav.focus($(`[data-flt="${which}"]`)); return; }
+      if (which === 'clear') this.flt = { year: '', min: 0, sort: '' };
+      if (which === 'year') this.flt.year = v === 'any' ? '' : v;
+      if (which === 'min') this.flt.min = +String(v).slice(1) || 0;
+      if (which === 'sort') this.flt.sort = v === 'normal' ? '' : v;
+      saveFilters(kind, this.flt);
+      this.shown = PAGE;
+      const back = which === 'clear' ? 'year' : which;
+      if (this.catId === 'top' && !this.items[this.itemsKey('top')]) await this.pick('top');
+      else this.paintPosters();
+      Nav.focus($(`[data-flt="${back}"]`) || $('#posters .nav'));
     },
 
     paintPosters() {
       const box = $('#posters');
       if (!box) return;
       box.dataset.cat = this.catId;
+      this.paintBar();
       if (this.catId === 'continue') {
         box.innerHTML = this.continueItems().map((c) => `<div class="poster nav" data-key="p-${esc(c.id)}" data-cont="${esc(c.id)}">${img(c.poster, c.title)}
           <div class="pt">${esc(c.title)}</div><div class="ps">${c.next ? `Up next · ${esc(c.subtitle || '')}` : `${esc(c.subtitle || '')}${c.subtitle ? ' · ' : ''}${fmt.clock(c.position)}`}</div>
@@ -137,9 +217,16 @@ function libraryView(kind) {
         });
         return;
       }
-      const all = this.catId === 'favorites' ? this.favItems() : this.items[this.catId];
-      if (!all) return;
-      if (!all.length) { box.innerHTML = '<div class="empty">Nothing in this category.</div>'; return; }
+      const raw = this.catId === 'favorites' ? this.favItems() : this.items[this.itemsKey(this.catId)];
+      if (!raw) return;
+      if (!raw.length && this.catId === 'top' && !this.filtersOn()) { box.innerHTML = `<div class="empty">None of your provider's ${kind} have a rating yet.</div>`; return; }
+      if (!raw.length && !this.filtersOn()) { box.innerHTML = '<div class="empty">Nothing in this category.</div>'; return; }
+      const all = this.filtered(raw);
+      if (!all.length) {
+        box.innerHTML = `<div class="empty">Nothing here matches the year or rating picked above.<br><span class="btn nav" data-key="f-none" id="fNone">✕ Clear the filters</span></div>`;
+        $('#fNone', box).onclick = () => this.pickFilter('clear');
+        return;
+      }
       box.innerHTML = all.slice(0, this.shown).map((v) => `<div class="poster nav" data-key="p-${esc(v.id)}" data-item="${esc(v.id)}">${this.isFav(v.id) ? '<span class="pfav">★</span>' : ''}${img(v.poster, v.name)}
           <div class="pt">${esc(v.name)}</div><div class="ps">${[v.year, v.rating ? `★ ${v.rating}` : ''].filter(Boolean).join(' · ')}</div></div>`).join('')
         + (all.length > this.shown ? `<div class="poster more nav" data-key="more" id="more"><div class="pt">More (${all.length - this.shown} left)</div></div>` : '');
@@ -343,7 +430,7 @@ function libraryView(kind) {
     menu() {
       const d = (Nav.current && Nav.current.dataset) || {};
       const items = [];
-      const all = this.items[this.catId] || [];
+      const all = this.items[this.itemsKey(this.catId)] || [];
       const v = d.item && all.find((x) => x.id === d.item);
       const c = d.cont && this.continueItems().find((x) => x.id === d.cont);
       const fv = v || (d.item && this.favItems().find((x) => x.id === d.item));
@@ -379,6 +466,10 @@ function libraryView(kind) {
       }
       if (this.show) items.push(this.favItem({ id: this.show.id, name: this.show.name, poster: this.show.poster, year: this.show.year }), { label: `‹ All ${this.title.toLowerCase()}`, run: () => this.closeShow() });
       items.push({ label: `⌕ Search ${this.title.toLowerCase()}`, run: () => { SearchView.kind = kind; App.go('search'); } });
+      if (this.show == null && this.catId !== 'continue') {
+        items.push({ label: '📅 Filter by release year...', run: () => this.pickFilter('year') }, { label: '★ Filter by rating...', run: () => this.pickFilter('min') }, { label: '⇅ Sort...', run: () => this.pickFilter('sort') });
+        if (this.filtersOn()) items.push({ label: '✕ Clear filters', run: () => this.pickFilter('clear') });
+      }
       items.push({ label: '⟳ Reload the list', run: () => { this.cats = null; this.items = {}; App.render(); } });
       const name = fv ? fv.name : c ? c.title : this.show ? this.show.name : this.title;
       return { title: name, items };
@@ -386,6 +477,12 @@ function libraryView(kind) {
   };
   return view;
 }
+
+// The filters picked are remembered on this TV, separately for Movies and Shows.
+function loadFilters(kind) {
+  try { const f = JSON.parse(localStorage.getItem(`gtv.vodFilters.${kind}`) || '{}'); return { year: YEARS.some((y) => y.id === f.year) ? f.year : '', min: +f.min || 0, sort: SORTS.some((x) => x.id === f.sort) ? f.sort : '' }; } catch (_) { return { year: '', min: 0, sort: '' }; }
+}
+function saveFilters(kind, f) { try { localStorage.setItem(`gtv.vodFilters.${kind}`, JSON.stringify(f)); } catch (_) { /* fine without */ } }
 
 function img(src, alt) {
   return src ? `<div class="pimg"><img loading="lazy" src="${esc(pic(src))}" alt="" onerror="this.parentNode.classList.add('none');this.remove()"><span>${esc(alt)}</span></div>`
