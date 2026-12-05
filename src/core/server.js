@@ -399,7 +399,8 @@ function createServer(core) {
   // up in the background with its posters, so every TV app has the same details ready.
   const filled = (kind, v) => {
     const t = tmdb.peek(kind, v.lookup || v.name, v.year);
-    return t && t.status === 'found' ? { ...v, poster: v.poster || t.poster, rating: v.rating || t.rating, year: v.year || t.year, ...(t.votes != null ? { votes: t.votes } : {}) } : v;
+    // TMDb's rating over the provider's: providers often round up or make them up (a 7.8 listed as 9).
+    return t && t.status === 'found' ? { ...v, poster: v.poster || t.poster, rating: t.rating || v.rating, ratingFrom: t.rating ? 'tmdb' : v.rating ? 'provider' : '', year: v.year || t.year, ...(t.votes != null ? { votes: t.votes } : {}) } : v;
   };
   const withDetails = (kind, list, { rank = true } = {}) => {
     if (!Array.isArray(list)) return list;
@@ -449,7 +450,7 @@ function createServer(core) {
       tmdb.warm('shows', fav.filter((f) => kindOf(f.id) === 'shows'));
       const cont = vod.continueList();
       images.prefetch([...fav, ...cont].map((v) => v.poster));
-      return { providers: vod.providers().length, continue: cont, favorites: fav };
+      return { providers: vod.providers().length, continue: cont, favorites: fav.map((f) => filled(kindOf(f.id), f)) };
     }],
     ['PUT', '/api/vod/favorite/:id', (q, b, p) => vod.setFavorite(decodeURIComponent(p.id), b.on !== false, b.item)],
     ['GET', '/api/vod/search', (q) => Promise.all(['movies', 'shows'].map((k) => vod.search(k, q.q))).then(([movies, shows]) => ({ movies: withDetails('movies', movies), shows: withDetails('shows', shows) }))],
@@ -467,7 +468,15 @@ function createServer(core) {
     ['GET', '/api/vod/:kind/top', async (q, b, p) => {
       const all = (await vod.library(p.kind)).map((x) => filled(p.kind, x.v));
       const tiers = quality.all;
-      const best = topRated(all, { from: q.from, to: q.to, min: q.min, tier: (v) => quality.tier(v.id, tiers) });
+      // With TMDb here, only TMDb's ratings count (the provider's are often inflated). The titles the
+      // provider rates highest are looked up in the background, so the list fills in over a few minutes.
+      const useTmdb = !!tmdb.keySource();
+      if (useTmdb) {
+        const want = all.filter((v) => v.ratingFrom !== 'tmdb' && v.rating > 0 && (!+q.from || +v.year >= +q.from) && (!+q.to || (+v.year && +v.year <= +q.to)))
+          .sort((a, b) => b.rating - a.rating).slice(0, 600);
+        tmdb.warm(p.kind, want.map((v) => ({ name: v.lookup || v.name, year: v.year })));
+      }
+      const best = topRated(useTmdb ? all.filter((v) => v.ratingFrom === 'tmdb') : all, { from: q.from, to: q.to, min: q.min, tier: (v) => quality.tier(v.id, tiers) });
       // Still best rated first, but what didn't play here drops to the bottom.
       const marked = best.map((v) => ({ ...v, q: quality.tier(v.id, tiers) }));
       return withDetails(p.kind, [...marked.filter((v) => v.q >= 0), ...marked.filter((v) => v.q < 0)], { rank: false });

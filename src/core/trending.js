@@ -135,7 +135,7 @@ class Trending {
       const rank = i + 1;
       if (copies.length) {
         const v = pick(copies);
-        have.push({ ...v, poster: v.poster || e.poster, rating: v.rating || e.rating, year: v.year || e.year, votes: e.votes, trend: rank, lookup: e.title });
+        have.push({ ...v, poster: v.poster || e.poster, rating: e.rating || v.rating, year: v.year || e.year, votes: e.votes, trend: rank, lookup: e.title });
       } else if (i < away) {
         missing.push({ id: `t~${kind}~${e.tmdbId}`, away: true, tmdbId: e.tmdbId, name: e.title, poster: e.poster, rating: e.rating, year: e.year, votes: e.votes, plot: e.overview, trend: rank });
       }

@@ -55,7 +55,7 @@ function libraryView(kind) {
       const box = $('#vodInfo');
       if (!box || !v) return;
       clearTimeout(this.infoTimer);
-      const head = `<div class="it">${esc(v.name)}</div><div class="im">${esc([v.year, v.rating ? `★ ${v.rating}` : ''].filter(Boolean).join(' · '))}</div>`;
+      const head = `<div class="it">${esc(v.name)}</div><div class="im">${esc([v.year, v.rating ? `★ ${(+v.rating).toFixed(1)}` : ''].filter(Boolean).join(' · '))}</div>`;
       const recs = this.recHtml(v);
       box.innerHTML = `${head}<div class="is">Looking up info...</div>${recs}`;
       this.infoTimer = setTimeout(async () => {
@@ -68,9 +68,15 @@ function libraryView(kind) {
           return;
         }
         box.innerHTML = `${t.poster ? `<img src="${esc(pic(t.poster))}" alt="" onerror="this.remove()">` : ''}<div class="it">${esc(t.title)}</div>
-          <div class="im">${esc([t.year, t.rating ? `★ ${t.rating} on TMDb` : ''].filter(Boolean).join(' · '))}</div>
+          <div class="im">${esc([t.year, t.rating ? `★ ${(+t.rating).toFixed(1)} on TMDb` : ''].filter(Boolean).join(' · '))}</div>
           <div class="ip">${esc(t.overview || v.plot || 'No synopsis.')}</div><div class="watch-slot"></div>${recs}`;
         Watch.get(kind, t).then((list) => { const slot = box.dataset.for === v.id && $('.watch-slot', box); if (slot) slot.innerHTML = Watch.line(list); });
+        // TMDb's rating, if the list still had the provider's: the card says the same as this panel.
+        if (t.rating && +t.rating !== +v.rating) {
+          v.rating = t.rating; v.ratingFrom = 'tmdb';
+          const ps = $(`[data-item="${CSS.escape(v.id)}"] .ps`);
+          if (ps) ps.innerHTML = this.psText(v);
+        }
         // A poster the provider didn't have
         const card = $(`[data-item="${CSS.escape(v.id)}"] .pimg.none, [data-cont="${CSS.escape(v.id)}"] .pimg.none`);
         if (card && t.poster) { card.classList.remove('none'); card.insertAdjacentHTML('afterbegin', `<img src="${esc(pic(t.poster))}" alt="">`); }
@@ -206,6 +212,11 @@ function libraryView(kind) {
       Nav.focus($(`[data-flt="${back}"]`) || $('#posters .nav'));
     },
 
+    // The line under a poster. Ratings show one decimal (7.8, 9.0), like the details panel.
+    psText(v) {
+      return [v.trend && this.catId === 'trending' ? (v.away ? `🔥 #${v.trend} · Not in your library` : `🔥 #${v.trend}`) : '', v.q > 0 ? '✓ Plays well' : v.q < 0 ? '⚠ Didn\'t play well' : '', v.year, v.rating ? `★ ${(+v.rating).toFixed(1)}` : ''].filter(Boolean).map(esc).join(' · ');
+    },
+
     paintPosters() {
       const box = $('#posters');
       if (!box) return;
@@ -234,7 +245,7 @@ function libraryView(kind) {
         return;
       }
       box.innerHTML = all.slice(0, this.shown).map((v) => `<div class="poster nav" data-key="p-${esc(v.id)}" data-item="${esc(v.id)}">${this.isFav(v.id) ? '<span class="pfav">★</span>' : ''}${img(v.poster, v.name)}
-          <div class="pt">${esc(v.name)}</div><div class="ps">${[v.trend && this.catId === 'trending' ? (v.away ? `🔥 #${v.trend} · Not in your library` : `🔥 #${v.trend}`) : '', v.q > 0 ? '✓ Plays well' : v.q < 0 ? '⚠ Didn\'t play well' : '', v.year, v.rating ? `★ ${v.rating}` : ''].filter(Boolean).join(' · ')}</div></div>`).join('')
+          <div class="pt">${esc(v.name)}</div><div class="ps">${this.psText(v)}</div></div>`).join('')
         + (all.length > this.shown ? `<div class="poster more nav" data-key="more" id="more"><div class="pt">More (${all.length - this.shown} left)</div></div>` : '');
       $$('[data-item]', box).forEach((el) => {
         const v = () => all.find((x) => x.id === el.dataset.item);
@@ -259,7 +270,7 @@ function libraryView(kind) {
         let t;
         try { [this.show, t] = await Promise.all([api.get(`/api/vod/show/${encodeURIComponent(v.id)}`), this.tmdb(v.name || '', v.year)]); } catch (e) { toast(e.message); return; }
         this.show.poster ||= v.poster || (t.status === 'found' && t.poster) || '';
-        if (t.status === 'found') { this.show.plot ||= t.overview; this.show.rating ||= t.rating; this.show.year ||= t.year; }
+        if (t.status === 'found') { this.show.plot ||= t.overview; this.show.rating = t.rating || this.show.rating; this.show.year ||= t.year; }
         this.show.tmdb = t;
         this.show.watch = await Watch.get(kind, t);
         // Land on the episode to watch next (after the last one watched), else the very first.
@@ -274,7 +285,7 @@ function libraryView(kind) {
       let m = v;
       try { m = { ...v, ...(await api.get(`/api/vod/movie/${encodeURIComponent(v.id)}`)) }; } catch (_) { /* play anyway */ }
       const t = await this.tmdb(v.name, v.year);
-      if (t.status === 'found') { m.plot ||= t.overview; m.rating ||= t.rating; m.poster ||= t.poster; m.year ||= t.year; }
+      if (t.status === 'found') { m.plot ||= t.overview; m.rating = t.rating || m.rating; m.poster ||= t.poster; m.year ||= t.year; }
       const watch = await Watch.get(kind, t);
       const saved = this.continueItems().find((c) => c.id === v.id);
       const choices = saved
@@ -284,7 +295,7 @@ function libraryView(kind) {
       choices.push(...Watch.choices(watch));
       choices.push({ label: this.isFav(v.id) ? '★ Take off favorites' : '☆ Add to favorites', value: 'fav' }, { label: 'Close', value: null });
       const body = `<div class="vod-info">${m.poster ? `<img src="${esc(pic(m.poster))}" alt="">` : ''}<div>
-        <div class="meta" style="color:var(--muted)">${esc([m.year, m.genre, m.duration ? fmt.dur(m.duration * 1000) : '', m.rating ? `★ ${m.rating}` : ''].filter(Boolean).join(' · '))}</div>
+        <div class="meta" style="color:var(--muted)">${esc([m.year, m.genre, m.duration ? fmt.dur(m.duration * 1000) : '', m.rating ? `★ ${(+m.rating).toFixed(1)}` : ''].filter(Boolean).join(' · '))}</div>
         <div class="s" style="color:#c4d1e6;line-height:1.5">${esc(m.plot || '')}</div>
         ${m.cast ? `<div class="s" style="color:var(--muted)">With ${esc(m.cast)}</div>` : ''}${Watch.line(watch)}${this.recHtml(v)}</div></div>`;
       const c = await Modal.menu(m.name, body, choices);
@@ -369,7 +380,7 @@ function libraryView(kind) {
         <div class="show">
           <div class="show-head">${s.poster ? `<img src="${esc(pic(s.poster))}" alt="">` : ''}<div>
             <h2><span class="btn nav" data-key="up" id="upBtn">‹ ${esc(this.title)}</span> ${esc(s.name)}</h2>
-            <div class="meta">${esc([s.year, s.genre, s.rating ? `★ ${s.rating}` : '', `${s.seasons.length} season${s.seasons.length === 1 ? '' : 's'}`].filter(Boolean).join(' · '))}</div>
+            <div class="meta">${esc([s.year, s.genre, s.rating ? `★ ${(+s.rating).toFixed(1)}` : '', `${s.seasons.length} season${s.seasons.length === 1 ? '' : 's'}`].filter(Boolean).join(' · '))}</div>
             <div class="desc">${esc(s.plot || '')}</div>
             ${Watch.line(s.watch)}
             <div id="epRec">${this.recHtml(s)}</div>
