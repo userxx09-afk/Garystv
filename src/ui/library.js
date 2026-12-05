@@ -59,7 +59,8 @@ function libraryView(kind) {
       const recs = this.recHtml(v);
       box.innerHTML = `${head}<div class="is">Looking up info...</div>${recs}`;
       this.infoTimer = setTimeout(async () => {
-        const t = await this.tmdb(v.lookup || v.name, v.year);
+        // A trending title not in the library: TMDb's own details came with it.
+        const t = v.away ? { status: 'found', tmdbId: v.tmdbId, title: v.name, year: v.year, rating: v.rating, overview: v.plot, poster: v.poster } : await this.tmdb(v.lookup || v.name, v.year);
         if ($('#vodInfo') !== box || box.dataset.for !== v.id) return; // moved on
         if (t.status !== 'found') {
           const why = { nokey: 'Add a TMDb key (Settings &gt; Movies &amp; Shows, on the PC or server screen) for posters, ratings and synopses.', none: 'TMDb has nothing for this title.' }[t.status] || `Couldn't get info: ${esc(t.error || 'TMDb did not answer')}`;
@@ -113,7 +114,7 @@ function libraryView(kind) {
       }
       if (!this.cats.length) { root.innerHTML = `<div class="empty">Your IPTV provider didn't list any ${kind}. It may not include them, or it didn't answer; try again later.</div>`; return; }
       const cont = this.continueItems();
-      const cats = [...(cont.length ? [{ id: 'continue', name: '▶ Continue watching' }] : []), ...(this.favItems().length ? [{ id: 'favorites', name: '★ Favorites' }] : []), { id: 'top', name: '🏆 Top rated' }, ...this.cats];
+      const cats = [...(cont.length ? [{ id: 'continue', name: '▶ Continue watching' }] : []), ...(this.favItems().length ? [{ id: 'favorites', name: '★ Favorites' }] : []), { id: 'trending', name: '🔥 Trending now' }, { id: 'top', name: '🏆 Top rated' }, ...this.cats];
       root.innerHTML = `
         <div class="library">
           <div class="list cats">${cats.map((c) => `<div class="item nav${c.id === this.catId ? ' picked' : ''}" data-key="c-${esc(c.id)}" data-cat="${esc(c.id)}"><div class="main"><div class="t">${esc(c.name)}</div></div></div>`).join('')}</div>
@@ -136,8 +137,12 @@ function libraryView(kind) {
       const key = this.itemsKey(catId);
       if (catId !== 'continue' && catId !== 'favorites' && !this.items[key]) {
         this.paintBar();
-        $('#posters').innerHTML = `<div class="empty">${catId === 'top' ? `Finding the best-rated ${kind}...` : 'Loading...'}</div>`;
-        try { this.items[key] = await api.get(catId === 'top' ? this.topUrl() : `/api/vod/${kind}/category/${encodeURIComponent(catId)}`); } catch (e) { $('#posters').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+        $('#posters').innerHTML = `<div class="empty">${catId === 'top' ? `Finding the best-rated ${kind}...` : catId === 'trending' ? `Finding what people are watching...` : 'Loading...'}</div>`;
+        try {
+          // Trending: TMDb's trending titles that are in the library, then the top ones that aren't (core/trending.js).
+          this.items[key] = catId === 'trending' ? (await api.get(`/api/vod/${kind}/trending`)).items
+            : await api.get(catId === 'top' ? this.topUrl() : `/api/vod/${kind}/category/${encodeURIComponent(catId)}`);
+        } catch (e) { $('#posters').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
         if (this.catId !== catId || App.view !== this || this.itemsKey(catId) !== key) return; // moved on meanwhile
       }
       this.paintPosters();
@@ -219,6 +224,7 @@ function libraryView(kind) {
       }
       const raw = this.catId === 'favorites' ? this.favItems() : this.items[this.itemsKey(this.catId)];
       if (!raw) return;
+      if (!raw.length && this.catId === 'trending' && !this.filtersOn()) { box.innerHTML = `<div class="empty">Nothing trending right now. Try again later.</div>`; return; }
       if (!raw.length && this.catId === 'top' && !this.filtersOn()) { box.innerHTML = `<div class="empty">None of your provider's ${kind} have a rating yet.</div>`; return; }
       if (!raw.length && !this.filtersOn()) { box.innerHTML = '<div class="empty">Nothing in this category.</div>'; return; }
       const all = this.filtered(raw);
@@ -228,7 +234,7 @@ function libraryView(kind) {
         return;
       }
       box.innerHTML = all.slice(0, this.shown).map((v) => `<div class="poster nav" data-key="p-${esc(v.id)}" data-item="${esc(v.id)}">${this.isFav(v.id) ? '<span class="pfav">★</span>' : ''}${img(v.poster, v.name)}
-          <div class="pt">${esc(v.name)}</div><div class="ps">${[v.q > 0 ? '✓ Plays well' : v.q < 0 ? '⚠ Didn\'t play well' : '', v.year, v.rating ? `★ ${v.rating}` : ''].filter(Boolean).join(' · ')}</div></div>`).join('')
+          <div class="pt">${esc(v.name)}</div><div class="ps">${[v.trend && this.catId === 'trending' ? (v.away ? `🔥 #${v.trend} · Not in your library` : `🔥 #${v.trend}`) : '', v.q > 0 ? '✓ Plays well' : v.q < 0 ? '⚠ Didn\'t play well' : '', v.year, v.rating ? `★ ${v.rating}` : ''].filter(Boolean).join(' · ')}</div></div>`).join('')
         + (all.length > this.shown ? `<div class="poster more nav" data-key="more" id="more"><div class="pt">More (${all.length - this.shown} left)</div></div>` : '');
       $$('[data-item]', box).forEach((el) => {
         const v = () => all.find((x) => x.id === el.dataset.item);
@@ -248,6 +254,7 @@ function libraryView(kind) {
 
     async open(v) {
       if (!v) return;
+      if (v.away) return this.openAway(v);
       if (!movies) { // a show: its seasons and episodes
         let t;
         try { [this.show, t] = await Promise.all([api.get(`/api/vod/show/${encodeURIComponent(v.id)}`), this.tmdb(v.name || '', v.year)]); } catch (e) { toast(e.message); return; }
@@ -287,6 +294,19 @@ function libraryView(kind) {
       if (c === 'play') Player.play('vod', v.id, { item });
       if (c === 'fav') this.toggleFav({ ...v, poster: v.poster || m.poster, year: v.year || m.year });
       await App.downloadPicked(c, v.id, { title: m.name, year: m.year || '', desc: m.plot || '', poster: m.poster || '', duration: m.duration || 0 });
+    },
+
+    // A trending title your provider doesn't have: what it is, and where it streams (Open in Netflix... on Fire TV).
+    async openAway(v) {
+      const t = { status: 'found', tmdbId: v.tmdbId };
+      const watch = await Watch.get(kind, t);
+      const body = `<div class="vod-info">${v.poster ? `<img src="${esc(pic(v.poster))}" alt="">` : ''}<div>
+        <div class="meta" style="color:var(--muted)">${esc([`🔥 #${v.trend} trending`, v.year, v.rating ? `★ ${v.rating}` : ''].filter(Boolean).join(' · '))}</div>
+        <div class="s" style="color:#c4d1e6;line-height:1.5">${esc(v.plot || '')}</div>
+        <div class="s" style="color:var(--muted)">Your IPTV provider doesn't have this one.</div>${Watch.line(watch)}</div></div>`;
+      const c = await Modal.menu(v.name, body, [...Watch.choices(watch), { label: `⌕ Search for ${v.name}`, value: 'search' }, { label: 'Close', value: null, cls: Watch.choices(watch).length ? '' : 'primary' }]);
+      if (Watch.picked(c)) return;
+      if (c === 'search') { SearchView.q = v.name; SearchView.kind = 'all'; App.go('search'); SearchView.search(v.name); }
     },
 
     // ---------- downloads ----------
@@ -433,7 +453,8 @@ function libraryView(kind) {
       const all = this.items[this.itemsKey(this.catId)] || [];
       const v = d.item && all.find((x) => x.id === d.item);
       const c = d.cont && this.continueItems().find((x) => x.id === d.cont);
-      const fv = v || (d.item && this.favItems().find((x) => x.id === d.item));
+      const fv = v && v.away ? null : v || (d.item && this.favItems().find((x) => x.id === d.item));
+      if (v && v.away) items.push({ label: 'ⓘ Where it streams...', run: () => this.openAway(v), cls: 'primary' });
       if (fv) items.push({ label: movies ? '▶ Watch...' : '▦ Episodes', run: () => this.open(fv), cls: 'primary' }, this.favItem(fv));
       if (fv && movies) {
         const dc = App.downloadChoice(fv.id);
