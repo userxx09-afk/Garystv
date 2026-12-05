@@ -20,6 +20,7 @@ const hdhomerun = require('./sources/hdhomerun');
 const sourceTypes = require('./sources');
 const { Vod, topRated } = require('./vod');
 const { Tmdb } = require('./tmdb');
+const { Trending } = require('./trending');
 const { Images } = require('./images');
 const { ToolInstaller } = require('./installer');
 const { Auth } = require('./auth');
@@ -365,6 +366,7 @@ function createServer(core) {
   const arlo = core.arlo = new Arlo(core, broadcast);
   const vod = core.vod = new Vod(core);
   const tmdb = core.tmdb = new Tmdb(core);
+  const trending = core.trending = new Trending(core, tmdb); // Movies/Shows > Trending, Home > Popular right now
   const quality = core.quality = new StreamQuality(core.store); // what played well here goes first
   const images = core.images = new Images(path.join(core.store.dir, 'images'), { ffmpeg: () => findFfmpeg(core.settings) });
   // Every few hours, the first screenful of every Movies and Shows category is looked up and its
@@ -387,6 +389,10 @@ function createServer(core) {
   if (!process.env.GTV_NO_CRAWL && !core.demo) {
     setTimeout(crawlSoon, 3 * 60000).unref();
     setInterval(crawlSoon, 12 * 3600000).unref();
+    // What's trending, fetched again every few hours (it's only kept when it worked), with its posters.
+    const trendSoon = () => trending.lists().then((l) => images.prefetch([...(l.tvDay || []), ...(l.movieDay || [])].map((e) => e.poster))).catch(() => {});
+    setTimeout(trendSoon, 2 * 60000).unref();
+    setInterval(trendSoon, 4 * 3600000 + 60000).unref();
   }
   // Movies and shows as the TVs get them: what TMDb already told this server filled in (a
   // poster the provider didn't have, the rating, the year), and the rest of the list looked
@@ -466,6 +472,17 @@ function createServer(core) {
       const marked = best.map((v) => ({ ...v, q: quality.tier(v.id, tiers) }));
       return withDetails(p.kind, [...marked.filter((v) => v.q >= 0), ...marked.filter((v) => v.q < 0)], { rank: false });
     }],
+    // Movies/Shows > Trending (core/trending.js): TMDb's trending titles that are in the library, then the rest.
+    ['GET', '/api/vod/:kind/trending', async (q, b, p) => {
+      const tiers = quality.all;
+      const r = await trending.forLibrary(p.kind, await vod.library(p.kind), { pick: (l) => l.map((v) => ({ v, t: quality.tier(v.id, tiers) })).sort((x, y) => y.t - x.t)[0].v });
+      const items = r.items.map((v) => (v.away ? v : { ...filled(p.kind, v), q: quality.tier(v.id, tiers) }));
+      images.prefetch(items.slice(0, 60).map((v) => v.poster));
+      return { ...r, items };
+    }],
+    ['GET', '/api/trending/lists', (q, b, p, req) => trending.lists({ local: !!req.who.peer && q.hop === '1' })],
+    // Home > Popular right now: big games on national TV and trending shows on the guide now.
+    ['GET', '/api/popular/now', () => trending.onNow().then((d) => { images.prefetch(d.items.map((x) => x.poster)); return d; })],
     ['GET', '/api/vod/:kind/category/:id', (q, b, p) => vod.items(p.kind, decodeURIComponent(p.id)).then((l) => withDetails(p.kind, l))],
     // With ids or start/count, part of it ({ total, rows }); without, all of it (older TV apps).
     ['GET', '/api/guide', (q) => {
