@@ -30,7 +30,14 @@ if (MANAGING) {
 
 const api = {
   async call(method, url, body) {
-    const res = await fetch(server(url), { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+    const go = () => fetch(server(url), { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+    let res;
+    try { res = await go(); } catch (_) {
+      // The request never got an answer (dropped connection, TV busy). A look-up is safe to send
+      // again once; then say so in words, not the browser's bare "Failed to fetch".
+      if (method === 'GET') { await new Promise((r) => setTimeout(r, 800)); res = await go().catch(() => null); }
+      if (!res) throw new Error('Couldn\'t reach the GarysTV server just now. Try again in a moment.');
+    }
     const data = await res.json().catch(() => null);
     if (!res.ok) throw new Error((data && data.error) || `Request failed (${res.status})`);
     return data;
