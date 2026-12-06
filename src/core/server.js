@@ -693,9 +693,11 @@ function createServer(core) {
         const channelId = decodeURIComponent(tsm[1]);
         if (tsm[2] === 'live.m3u8') await timeshift.open(channelId, q.v);
         const file = timeshift.file(channelId, tsm[2]);
-        if (!file) return send(res, 404, { error: 'Not found' });
+        // A missing piece is the buffer restarting, not the network (playback health).
+        const missing = () => { if (tsm[2] !== 'live.m3u8') diag.pieceMissing(channelId); return send(res, 404, { error: 'Not found' }); };
+        if (!file) return missing();
         return fs.readFile(file, (err, data) => {
-          if (err) return send(res, 404, { error: 'Not found' });
+          if (err) return missing();
           res.writeHead(200, tsm[2] === 'live.m3u8'
             ? { 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'no-store' }
             : { 'Content-Type': 'video/mp2t', 'Cache-Control': 'max-age=3600' });

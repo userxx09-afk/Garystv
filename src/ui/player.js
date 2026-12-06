@@ -92,7 +92,7 @@ const Health = {
     this.end();
     this.hook();
     this.s = { rate: kind === 'vod' || kind === 'live', showId, verdict: null, busy: false, sid: Math.random().toString(36).slice(2, 14) || 'x0000', kind, id, name, started: Date.now(), playing: false, seekAt: 0, stallAt: 0, stallBuf: 0, lastStall: 0, told: null, q0: this.quality(),
-      c: { stalls: 0, stallMs: 0, stallsWithBuffer: 0, fragLoads: 0, slowFrags: 0, fragErrors: 0, mediaErrors: 0, fatal: 0, kbpsMin: 0, appErrors: 0, startupMs: 0 } };
+      c: { stalls: 0, stallMs: 0, stallsWithBuffer: 0, fragLoads: 0, slowFrags: 0, slowWaits: 0, fragErrors: 0, fragMissing: 0, fragTiming: 0, mediaErrors: 0, fatal: 0, kbpsMin: 0, appErrors: 0, startupMs: 0 } };
     this.s.timer = setInterval(() => this.send(false), 15000);
     // Not playing after 45 seconds (reconnects and all): it didn't play. Not when every plan was busy.
     const s = this.s;
@@ -105,17 +105,26 @@ const Health = {
     hls.on(Hls.Events.FRAG_LOADED, (ev, d) => {
       if (s !== this.s || !d.frag) return;
       const st = d.frag.stats || {}, ld = st.loading || {};
-      const ms = ld.end - ld.start;
-      if (!(ms > 0)) return;
+      // Split the time: waiting for the engine to answer (engine busy, stream restarting) vs the
+      // download itself (the network to this TV). Only a slow download is the Wi-Fi's fault.
+      const first = ld.first > ld.start ? ld.first : ld.start;
+      const ms = ld.end - first;
+      if (!(ld.end - ld.start > 0)) return;
       s.c.fragLoads++;
-      if (ms > d.frag.duration * 1000 * 0.8) s.c.slowFrags++; // most of its playing time spent just getting here
-      const kbps = ((st.loaded || st.total || 0) * 8) / ms;
+      s.c.fragTiming = 1;
+      if (first - ld.start > 1000) s.c.slowWaits++;
+      if (ms > d.frag.duration * 1000 * 0.8) s.c.slowFrags++; // most of its playing time spent just downloading
+      const kbps = ((st.loaded || st.total || 0) * 8) / Math.max(ms, 1);
       if (kbps > 0 && (!s.c.kbpsMin || kbps < s.c.kbpsMin)) s.c.kbpsMin = Math.round(kbps);
     });
     hls.on(Hls.Events.ERROR, (ev, d) => {
       if (s !== this.s) return;
       if (d.response && d.response.code === 409) { s.busy = true; return; } // 409: every plan busy, not a playback problem
-      if (/^(frag|level|manifest)(Load(Error|TimeOut)|ParsingError)$/.test(d.details)) s.c.fragErrors++;
+      if (/^(frag|level|manifest)(Load(Error|TimeOut)|ParsingError)$/.test(d.details)) {
+        s.c.fragErrors++;
+        // The engine answered (not found, error) or sent bad data: it was reached, so not the network.
+        if ((d.response && d.response.code >= 400) || /ParsingError$/.test(d.details)) s.c.fragMissing++;
+      }
       else if (d.type === Hls.ErrorTypes.MEDIA_ERROR && d.details !== 'bufferStalledError' && d.details !== 'bufferNudgeOnStall') s.c.mediaErrors++;
       if (d.fatal) s.c.fatal++;
     });

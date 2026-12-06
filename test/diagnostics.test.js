@@ -71,3 +71,22 @@ test('keeping up with real time, from ffmpeg progress', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('failed pieces while the stream keeps dropping are the source, not the TV Wi-Fi (ESPN, 2026-12-06)', () => {
+  const r = verdict(srv({ drops: 8, sourceDrops: 8, behindSource: 11 }), cli({ stalls: 1, stallMs: 1000, fragErrors: 227 }));
+  assert.equal(r.cause, 'source');
+  assert.ok(r.evidence.some((e) => /restarting/.test(e)));
+});
+
+test('pieces the engine answered "not found" are not the network', () => {
+  assert.notEqual(verdict(srv({ missing: 30 }), cli({ stalls: 2, stallMs: 3000, fragErrors: 30 })).cause, 'network');
+  assert.notEqual(verdict(srv(), cli({ stalls: 2, stallMs: 3000, fragErrors: 30, fragMissing: 30 })).cause, 'network');
+});
+
+test('waiting on the engine to answer is the computer, not the network', () => {
+  assert.equal(verdict(srv(), cli({ stalls: 2, stallMs: 3000, slowWaits: 6, fragTiming: 1 })).cause, 'server');
+});
+
+test('older TV apps: one or two slow pieces are not enough to blame the Wi-Fi', () => {
+  assert.notEqual(verdict(srv(), cli({ stalls: 1, stallMs: 1000, slowFrags: 2 })).cause, 'network');
+});
