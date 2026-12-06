@@ -104,7 +104,7 @@ function verdict(srv, cli, host = 'the GarysTV computer') {
   const say = {
     source: ['Poor stream from the channel', 'The channel\'s own stream dropped out or came in slower than real time. Not a GarysTV problem: try again later, another channel, or another provider for it.'],
     server: [`${host} couldn't keep up`, `${host} was too busy to convert the video in real time. Close other programs there, or record fewer channels at once while watching.`],
-    network: ['Slow network to this TV', `The stream and ${host} were fine, but video pieces downloaded slowly or failed on the way to the TV. Check the TV's Wi-Fi signal, move the router closer, or use a wired connection.`],
+    network: ['Slow network to this TV', `${upstream ? 'Video pieces' : `The stream and ${host} were fine, but video pieces`} downloaded slowly or failed on the way to the TV. Check the TV's Wi-Fi signal, move the router closer, or use a wired connection.`],
     player: ['Problem inside GarysTV or the TV', 'The TV had video ready and the stream was fine, but playback still stuttered. This points at GarysTV\'s player or the TV itself: worth reporting.'],
     unclear: ['Stuttered, cause unclear', 'The TV ran out of video, but the stream, the computer and the network all looked fine. If it keeps happening, report it.'],
   }[cause];
