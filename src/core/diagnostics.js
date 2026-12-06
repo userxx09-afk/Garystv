@@ -31,7 +31,7 @@ function cpuTimes() {
 
 // What the engine saw of a channel's stream between two times.
 function serverEvidence(ch, from, to) {
-  const ev = { drops: 0, sourceDrops: 0, internalDrops: 0, reasons: [], behindSource: 0, behindServer: 0, windows: 0, transcoding: false, encoder: null, cpuMax: 0 };
+  const ev = { drops: 0, sourceDrops: 0, internalDrops: 0, reasons: [], behindSource: 0, behindServer: 0, windows: 0, transcoding: false, encoder: null, cpuMax: 0, missing: 0 };
   if (!ch) return ev;
   ev.transcoding = !ch.copy;
   ev.encoder = ch.encoder;
@@ -43,6 +43,9 @@ function serverEvidence(ch, from, to) {
     // Passing the video straight through costs next to nothing, so falling behind then is the source.
     if (!w.copy && w.cpu >= BUSY_CPU) ev.behindServer++; else ev.behindSource++;
   }
+  // Video pieces the TV asked for that this engine didn't have (the buffer restarting after a drop):
+  // the TV reached the engine fine, so these aren't the network's fault.
+  for (const t of ch.missing || []) if (t >= from && t <= to) ev.missing++;
   for (const d of ch.drops) {
     if (d.t < from || d.t > to) continue;
     ev.drops++;
@@ -62,8 +65,21 @@ function verdict(srv, cli, host = 'the GarysTV computer') {
   if (srv.internalDrops) evidence.push(`GarysTV's converter stopped ${srv.internalDrops}× by itself${srv.reasons.length ? ` (${srv.reasons.join('; ')})` : ''}`);
   if (srv.behindSource) evidence.push(`the stream arrived slower than real time for ${srv.behindSource * 10}s`);
   if (srv.behindServer) evidence.push(`${host} fell behind converting the video for ${srv.behindServer * 10}s (processor at ${Math.round(srv.cpuMax)}%)`);
-  if (cli.slowFrags) evidence.push(`${cli.slowFrags} of ${cli.fragLoads} video pieces were slow to reach the TV${cli.kbpsMin ? ` (slowest ${(cli.kbpsMin / 1000).toFixed(1)} Mbit/s)` : ''}`);
-  if (cli.fragErrors) evidence.push(`${cli.fragErrors} video piece${cli.fragErrors > 1 ? 's' : ''} failed to download to the TV`);
+  // Failed downloads only count against the network when the engine had the piece and its stream
+  // was healthy. While a channel's stream is dropping, the engine's buffer restarts and the TV's
+  // requests (and hls.js's retries of each) get "not found": that's the stream, not the Wi-Fi.
+  // (2026-12-06: ESPN dropped 8 times and 227 failed pieces outvoted it as "weak network".)
+  const upstream = srv.drops + srv.behindSource + srv.behindServer;
+  const fragErrors = cli.fragErrors || 0;
+  const notFound = Math.min(fragErrors, (srv.missing || 0) + (cli.fragMissing || 0));
+  const netErrors = upstream ? 0 : Math.min(fragErrors - notFound, 10); // retries repeat one failure many times
+  // Slow pieces: newer TV apps time only the download itself (not the wait for the engine to answer).
+  const slowFrags = cli.slowFrags >= 3 || cli.fragTiming ? cli.slowFrags || 0 : 0;
+  if (slowFrags) evidence.push(`${slowFrags} of ${cli.fragLoads} video pieces were slow to download to the TV${cli.kbpsMin ? ` (slowest ${(cli.kbpsMin / 1000).toFixed(1)} Mbit/s)` : ''}`);
+  if (cli.slowWaits) evidence.push(`${cli.slowWaits} video piece${cli.slowWaits > 1 ? 's' : ''} waited over a second for ${host} to answer`);
+  if (fragErrors) evidence.push(netErrors
+    ? `${netErrors} video piece${netErrors > 1 ? 's' : ''} failed to download to the TV`
+    : `the TV couldn't get ${fragErrors} video piece${fragErrors > 1 ? 's' : ''} (counting retries) because the stream was restarting`);
   if (cli.stallsWithBuffer) evidence.push(`${cli.stallsWithBuffer} stutter${cli.stallsWithBuffer > 1 ? 's' : ''} happened with video already waiting on the TV`);
   if (cli.mediaErrors) evidence.push(`the TV's video decoder reported ${cli.mediaErrors} error${cli.mediaErrors > 1 ? 's' : ''}`);
   if (dropRate >= 0.02) evidence.push(`the TV dropped ${Math.round(dropRate * 100)}% of frames`);
@@ -74,8 +90,8 @@ function verdict(srv, cli, host = 'the GarysTV computer') {
   const emptyStalls = Math.max(0, stalls - (cli.stallsWithBuffer || 0));
   const score = {
     source: srv.sourceDrops * 3 + srv.behindSource,
-    server: srv.behindServer + srv.internalDrops * 3,
-    network: (cli.fragErrors || 0) * 2 + (cli.slowFrags || 0),
+    server: srv.behindServer + srv.internalDrops * 3 + (cli.slowWaits || 0),
+    network: netErrors * 2 + slowFrags,
     player: (cli.stallsWithBuffer || 0) * 3 + (cli.mediaErrors || 0) * 2 + (dropRate >= 0.05 ? 4 : dropRate >= 0.02 ? 2 : 0) + (cli.appErrors || 0),
   };
   if (emptyStalls) {
@@ -88,7 +104,7 @@ function verdict(srv, cli, host = 'the GarysTV computer') {
   const say = {
     source: ['Poor stream from the channel', 'The channel\'s own stream dropped out or came in slower than real time. Not a GarysTV problem: try again later, another channel, or another provider for it.'],
     server: [`${host} couldn't keep up`, `${host} was too busy to convert the video in real time. Close other programs there, or record fewer channels at once while watching.`],
-    network: ['Weak network to this TV', `The video was ready on ${host} but took too long to reach the TV. Check the TV's Wi-Fi signal, move the router closer, or use a wired connection.`],
+    network: ['Slow network to this TV', `The stream and ${host} were fine, but video pieces downloaded slowly or failed on the way to the TV. Check the TV's Wi-Fi signal, move the router closer, or use a wired connection.`],
     player: ['Problem inside GarysTV or the TV', 'The TV had video ready and the stream was fine, but playback still stuttered. This points at GarysTV\'s player or the TV itself: worth reporting.'],
     unclear: ['Stuttered, cause unclear', 'The TV ran out of video, but the stream, the computer and the network all looked fine. If it keeps happening, report it.'],
   }[cause];
@@ -163,6 +179,14 @@ class Diagnostics {
     ch.win = null;
   }
 
+  // The TV asked for a piece of the live buffer that isn't there (server.js answered 404).
+  pieceMissing(channelId) {
+    const ch = this.channels.get(channelId);
+    if (!ch) return;
+    ch.missing = (ch.missing || []).filter((t) => Date.now() - t < KEEP_MS);
+    if (ch.missing.length < 5000) ch.missing.push(Date.now());
+  }
+
   bufferStopped(channelId) {
     const ch = this.channels.get(channelId);
     if (ch) { ch.running = false; ch.win = null; }
@@ -174,7 +198,7 @@ class Diagnostics {
     if (!body || typeof body.sid !== 'string' || !/^[a-z0-9]{4,20}$/.test(body.sid)) throw Object.assign(new Error('Bad report'), { status: 400 });
     const num = (k) => (Number.isFinite(+body[k]) ? Math.max(0, +body[k]) : 0);
     const cli = {};
-    for (const k of ['stalls', 'stallMs', 'stallsWithBuffer', 'fragLoads', 'slowFrags', 'fragErrors', 'mediaErrors', 'fatal', 'dropped', 'frames', 'kbpsMin', 'appErrors', 'watchMs']) cli[k] = num(k);
+    for (const k of ['stalls', 'stallMs', 'stallsWithBuffer', 'fragLoads', 'slowFrags', 'slowWaits', 'fragErrors', 'fragMissing', 'fragTiming', 'mediaErrors', 'fatal', 'dropped', 'frames', 'kbpsMin', 'appErrors', 'watchMs']) cli[k] = num(k);
     let s = this.sessions.get(body.sid);
     if (!s) {
       const started = Math.min(Date.now(), num('started') || Date.now());
