@@ -17,6 +17,12 @@ const STALE_MS = 60000; // a viewer that stopped asking for the playlist is gone
 const DROPS = 3;
 const DROPS_MS = 3 * 60000;
 const FROZEN_MS = 20000;
+// Or it keeps coming in slower than real time (the picture keeps stalling): less than SLOW_RATIO of
+// real time's worth of video in SLOW_WINDOWS windows of SLOW_WINDOW_MS in a row, after a start-up grace.
+const SLOW_RATIO = 0.8;
+const SLOW_WINDOW_MS = 30000;
+const SLOW_WINDOWS = 3;
+const SLOW_GRACE_MS = 20000;
 
 class Timeshift {
   // ffmpeg(): path to ffmpeg; input(channelId, session): Promise<ffmpeg input + video options>; dir(): buffer folder; minutes(): wanted length
@@ -107,6 +113,7 @@ class Timeshift {
     s.proc = proc;
     let err = '';
     const began = Date.now();
+    const slow = { began, at: 0, out: 0, windows: 0 }; // how this run keeps up with real time (tooSlow)
     s.lastVideo = began;
     // Frozen: connected, but no new video (ffmpeg would wait for ever). Once it had been playing, a real failure.
     const watch = setInterval(() => {
@@ -127,6 +134,7 @@ class Timeshift {
         const m = /^out_time_us=(\d+)/.exec(l);
         if (m && +m[1] !== s.lastOut) { s.lastOut = +m[1]; s.lastVideo = Date.now(); }
         if (m && this.health && !s.stopped) this.health.progress(s.channelId, +m[1]);
+        if (m && s.proc === proc && this.tooSlow(slow, +m[1]) && this.switchFeed(s, 'kept falling behind real time')) return;
       }
     });
     proc.on('close', () => {
@@ -144,6 +152,20 @@ class Timeshift {
       if (s.fails > 8) { this.note(`live buffer: gave up on ${s.channelId}: ${s.error || 'stream ended'}`); return this.stop(s.channelId); }
       setTimeout(() => !s.stopped && this.run(s, this.playlist(s).includes('#EXTINF')), Math.min(s.fails, 5) * 1000);
     });
+  }
+
+  // Whether a run has kept coming in slower than real time for long enough to call it a failing feed.
+  // slow: the run's tracker; outUs: ffmpeg's out_time_us. Counts windows, and starts over after it says yes.
+  tooSlow(slow, outUs, now = Date.now()) {
+    if (now - slow.began < SLOW_GRACE_MS) return false;
+    if (!slow.at) { Object.assign(slow, { at: now, out: outUs }); return false; }
+    if (now - slow.at < SLOW_WINDOW_MS) return false;
+    const ratio = (outUs - slow.out) / 1000 / (now - slow.at);
+    slow.windows = ratio < SLOW_RATIO ? slow.windows + 1 : 0;
+    Object.assign(slow, { at: now, out: outUs });
+    if (slow.windows < SLOW_WINDOWS) return false;
+    slow.windows = 0;
+    return true;
   }
 
   // Moves a buffer to a backup feed of its channel (same show, per the guide). -> whether it did.

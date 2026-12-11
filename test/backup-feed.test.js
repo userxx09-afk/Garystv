@@ -159,3 +159,61 @@ test('sameShow: a game named in one guide and only described in the other (anten
   assert.ok(sameShow(web, ota));
   assert.ok(!sameShow(ota, { ...web, desc: 'The Chicago Bears host the Green Bay Packers.' }));
 });
+
+test('cableKey: the same cable channel under every provider naming, never event channels', () => {
+  const { cableKey } = require('../src/core/backup-feed');
+  const k = (name) => cableKey({ name });
+  // As the providers list them (2026-12-10).
+  assert.equal(k('US| FOX SPORTS 1 HD'), 'FOXSPORTS1');
+  assert.equal(k('TV| FOX SPORTS 1 ★★★'), 'FOXSPORTS1');
+  assert.equal(k('US| ESPN 2 HD'), k('TV| ESPN2 ★★★'));
+  assert.equal(k('US| ESPN 2 ᴴᴰ ⁶⁰ᶠᵖˢ'), 'ESPN2');
+  assert.equal(k('US| ESPN NEWS HD'), k('TV| ESPNEWS ★★★'));
+  assert.equal(k('US| FOX SOUL'), k('PRIME| FOX SOUL ★★★'));
+  assert.notEqual(k('US| HBO EAST HD'), k('US| HBO WEST'));
+  assert.notEqual(k('US| ESPN HD'), k('US| ESPN 2 HD'));
+  for (const n of ['NCAAF 02: ESPN2', 'NCAAF 13: FS1', 'US| ESPN+ 05', 'US| PPV 3', '##### ENTERTAINMENT #####', 'US| CBS 8 DES MOINES IA (KCCI)', 'KDIN']) assert.equal(k(n), '', n);
+});
+
+test('findBackup: a cable channel moves to the same channel, another source first, unless the guide disagrees', () => {
+  const chans = [
+    { id: 'a:2733', sourceId: 'a', number: '2733', name: 'TV| FOX SPORTS 1 ★★★', guideId: 'g|fs1', streamUrl: 'x' },
+    { id: 'a:1421', sourceId: 'a', number: '1421', name: 'US| FOX SPORTS 1 HD', guideId: 'g|fs1', streamUrl: 'x' },
+    { id: 'b:4828', sourceId: 'b', number: '4828', name: 'TV| FOX SPORTS 1 ★★★', guideId: 'g|fs1', streamUrl: 'x' },
+    { id: 'c:5828', sourceId: 'c', number: '5828', name: 'TV| FOX SPORTS 1 ★★★', guideId: 'g|fs1', streamUrl: 'x' }, // source turned off
+    { id: 'a:4155', sourceId: 'a', number: '4155', name: 'NCAAF 13: FS1', guideId: 'g|fs1', streamUrl: 'x' }, // event channel
+    { id: 'a:1414', sourceId: 'a', number: '1414', name: 'US| ESPN 2 HD', guideId: 'g|espn2', streamUrl: 'x' },
+  ];
+  const progs = { 'g|fs1': [{ title: 'College Basketball', subtitle: '', start: at(0), end: at(2) }] };
+  const core = { channels: chans, sources: [{ id: 'a', enabled: true }, { id: 'b', enabled: true }, { id: 'c', enabled: false }], favLists: [],
+    programsFor: (c) => progs[c.guideId] || [] };
+  assert.equal(findBackup(core, 'a:2733', [], now).channel.id, 'b:4828'); // another source (server) first
+  assert.equal(findBackup(core, 'a:2733', ['b:4828'], now).channel.id, 'a:1421'); // then another listing on the same one
+  assert.equal(findBackup(core, 'a:2733', ['b:4828', 'a:1421'], now), null); // never the off source or the event channel
+  assert.equal(findBackup(core, 'a:1414', [], now), null); // nothing else carries ESPN 2 here
+  // No listing for the backup: the same channel is the same feed.
+  chans[2].guideId = null;
+  assert.equal(findBackup(core, 'a:2733', [], now).channel.id, 'b:4828');
+  // The guide says the other listing shows something else: not the same channel after all.
+  chans[2].guideId = 'g|other'; progs['g|other'] = [{ title: 'NASCAR Racing', start: at(0), end: at(2) }];
+  assert.equal(findBackup(core, 'a:2733', [], now).channel.id, 'a:1421');
+});
+
+test('live buffer: a feed that keeps coming in slower than real time counts as failing', () => {
+  const { Timeshift } = require('../src/core/timeshift');
+  const fs = require('fs'), path = require('path'), os = require('os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gtv-slow-'));
+  const ts = new Timeshift({ ffmpeg: () => '', input: async () => [], dir: () => path.join(dir, 'buf'), minutes: () => 5 });
+  clearInterval(ts.timer);
+  const t0 = 1e6;
+  const run = (ratio) => {
+    const slow = { began: t0, at: 0, out: 0, windows: 0 };
+    const hits = [];
+    for (let s = 0; s <= 200; s += 10) hits.push(ts.tooSlow(slow, s * 1e6 * ratio, t0 + s * 1000) ? s : null);
+    return hits.filter((x) => x !== null);
+  };
+  assert.deepStrictEqual(run(1), []); // keeping up
+  assert.deepStrictEqual(run(0.85), []); // a little slow is fine
+  const hits = run(0.5);
+  assert.ok(hits.length >= 1 && hits[0] >= 100 && hits[0] <= 120, `said so after about 90s of falling behind: ${hits}`);
+});
