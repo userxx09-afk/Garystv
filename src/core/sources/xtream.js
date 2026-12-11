@@ -22,23 +22,33 @@ async function api(base, config, action, params = {}) {
 }
 
 // -> { base, account } for the first server that accepts the login.
-async function login(config) {
+// The panels sometimes answer "not found" or nothing at all for a few minutes and then work again
+// (prime-33, Dec 2026), so when every server failed that way, wait and try once more before giving
+// up. A refused login or an inactive account is an answer, not a hiccup: no second try.
+async function login(config, retryMs = login.retryMs) {
   const list = servers(config);
   if (!list.length || !config.username || !config.password) throw new Error('Enter the server address, username and password from your IPTV provider.');
-  const problems = [];
-  for (const base of list) {
-    try {
-      const account = await api(base, config);
-      const user = account && account.user_info;
-      if (!user || String(user.auth) !== '1') { problems.push(`${new URL(base).host}: login refused`); continue; }
-      if (user.status && user.status !== 'Active') { problems.push(`${new URL(base).host}: account ${user.status.toLowerCase()}`); continue; }
-      return { base, account };
-    } catch (e) {
-      problems.push(`${new URL(base).host}: ${e.name === 'TimeoutError' ? 'no answer' : e.message}`);
+  let problems = [];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt) await new Promise((r) => setTimeout(r, retryMs));
+    problems = [];
+    let answered = false;
+    for (const base of list) {
+      try {
+        const account = await api(base, config);
+        const user = account && account.user_info;
+        if (!user || String(user.auth) !== '1') { answered = true; problems.push(`${new URL(base).host}: login refused`); continue; }
+        if (user.status && user.status !== 'Active') { answered = true; problems.push(`${new URL(base).host}: account ${user.status.toLowerCase()}`); continue; }
+        return { base, account };
+      } catch (e) {
+        problems.push(`${new URL(base).host}: ${e.name === 'TimeoutError' ? 'no answer' : e.message}`);
+      }
     }
+    if (answered) break;
   }
   throw new Error(`No server accepted the login (${problems.join('; ')}).`);
 }
+login.retryMs = 10000;
 
 // How far the panel's clock is ahead of UTC, in minutes: catch-up addresses use its local time.
 // server_info.time_now is its wall clock ("2026-11-17 06:12:44"), timestamp_now the same moment

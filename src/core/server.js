@@ -338,7 +338,8 @@ function createServer(core) {
       return ch && ch.streamUrl ? core.tuners.acquire(channelId, 'live', ch.name, onBump) : null;
     },
     unclaim: (lease) => core.tuners.release(lease.id),
-    // A feed that keeps failing: the same network's feed on a favorites list, showing the same thing now.
+    // A feed that keeps failing: the same network's feed on a favorites list showing the same thing now,
+    // or for a cable channel the same channel under another listing or on another source.
     backup: (channelId, skip) => { const b = findBackup(core, channelId, skip); return b && b.channel; },
     switched: (channelId, from, to, cause) => {
       const name = (id) => { const c = core.channels.find((x) => x.id === id); return c ? `${c.number} ${c.name}` : id; };

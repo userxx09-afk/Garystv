@@ -3,6 +3,9 @@
 // When the live buffer (timeshift.js) has real trouble, it asks here for a backup, and only gets
 // one when the guide says the backup is showing the same thing right now. Local news, and NFL
 // games that differ by region, never match, so the viewer is never moved to a different show.
+// Cable and sports channels (ESPN 2, FOX Sports 1, FOX Soul...) are the same feed nationwide, so for
+// them a backup is the same channel under another listing or on another source ("US| FOX SPORTS 1
+// HD", "TV| FOX SPORTS 1 ★★★"), tried on another source/server first.
 const { normTitle } = require('./scheduler');
 
 const NETWORKS = [
@@ -25,6 +28,27 @@ function network(ch) {
 function callsign(ch) {
   const m = /(?:^|[\s(|])([KW][A-Z]{2,3})(?:-(?:DT|TV|LD|CD)\d*)?(?=$|[\s)])/.exec(String((ch && ch.name) || '').toUpperCase());
   return m && !/^(WEST|WILD|KIDS|WAR|WEB|WOW)$/.test(m[1]) ? m[1] : '';
+}
+
+// Decorations providers put after a channel's name: stars, emoji, superscript letters ("ᴴᴰ", "⁶⁰ᶠᵖˢ").
+const DECOR = /[\u02B0-\u02FF\u1D00-\u1DBF\u2070-\u209F\u2190-\u2BFF\u{1F000}-\u{1FAFF}]/u;
+const QUALITY = /\b(F?HD|UHD|SD|4K|HEVC|H\.?26[45]|RAW|VIP|\d{2}\s?FPS|BACKUP|ALT|\(?USA?\)?)\b/g;
+// Channels that show different events at different times (event feeds, pay-per-view, numbered
+// game channels like "NCAAF 02: ESPN2"): never the same thing just because the names match.
+const EVENTS = /^[^|]*\b\d{1,3}\s*:|ESPN\s?\+|\b(PPV|EVENTS?|PLUS\s?\d+|REPLAY|SUNDAY TICKET|NFL\s?\d|NBA\s?\d|NHL\s?\d|MLB\s?\d|NCAA\w*\s?\d)\b|#/i;
+
+// A cable channel's identity, the same under every provider's naming ("US| ESPN 2 HD", "TV| ESPN2 ★★★"
+// -> "ESPN2"), or '' for broadcast stations (network()/callsign() handle those) and event channels.
+// East/West and regional words stay, so HBO East never stands in for HBO West.
+function cableKey(ch) {
+  if (network(ch) || callsign(ch)) return '';
+  let name = String((ch && ch.name) || '').toUpperCase();
+  if (!name || EVENTS.test(name)) return '';
+  name = name.replace(/^[^|]*\|/, ''); // "US| ", "TV| ", "PRIME| "
+  const cut = name.search(DECOR);
+  if (cut >= 0) name = name.slice(0, cut);
+  const key = name.replace(QUALITY, ' ').replace(/[^A-Z0-9]/g, '').replace(/^ESPNEWS/, 'ESPNNEWS');
+  return key.length >= 3 ? key : '';
 }
 
 const onNow = (programs, now) => (programs || []).find((p) => p.start <= now && p.end > now && !p.filler) || null;
@@ -69,15 +93,42 @@ function sameShow(a, b) {
   return true;
 }
 
+// Cable channels: the same channel elsewhere is the same feed, so it matches unless the guide says
+// the two are showing different things (one of the listings is wrong, or it's a different channel).
+function sameCable(a, b) {
+  if (!a || !b) return true; // no listing to compare: the channel's identity is enough
+  const t = (p) => normTitle(String(p.title || '').replace(/^live:\s*/i, ''));
+  return t(a) === t(b) && Math.abs((a.start || 0) - (b.start || 0)) <= 10 * 60000;
+}
+
+// A cable channel's backup: the same channel under another listing, from any enabled source. Another
+// source (a different server) first, then the viewer's favorites, then the rest in channel order.
+function findCableBackup(core, ch, key, skip, now) {
+  const enabled = new Set(core.sources.filter((s) => s.enabled).map((s) => s.id));
+  const fav = new Set([...(core.favLists || []).flatMap((l) => l.channelIds), ...core.channels.filter((c) => c.favorite).map((c) => c.id)]);
+  const seen = new Set([ch.id, ...skip]);
+  const mine = onNow(core.programsFor(ch), now);
+  const picks = core.channels
+    .filter((c) => !seen.has(c.id) && c.streamUrl && enabled.has(c.sourceId) && !c.hidden && cableKey(c) === key)
+    .map((c, i) => ({ c, rank: (c.sourceId === ch.sourceId ? 2 : 0) + (fav.has(c.id) ? 0 : 1), i }))
+    .sort((x, y) => x.rank - y.rank || x.i - y.i);
+  for (const { c } of picks) {
+    const p = onNow(core.programsFor(c), now);
+    if (sameCable(mine, p)) return { channel: c, program: p };
+  }
+  return null;
+}
+
 // A backup for channelId: a channel of the same network on the viewer's favorites lists (the lists
 // with this channel first, in list order), showing the same thing now. skip: channel ids already tried.
 // -> { channel, program } or null
 function findBackup(core, channelId, skip = [], now = Date.now()) {
   const byId = new Map(core.channels.map((c) => [c.id, c]));
   const ch = byId.get(channelId);
+  if (!ch) return null;
   const net = network(ch);
   const call = net ? '' : callsign(ch);
-  if (!net && !call) return null;
+  if (!net && !call) { const key = cableKey(ch); return key ? findCableBackup(core, ch, key, skip, now) : null; }
   const same = (c) => (net ? network(c) === net : callsign(c) === call);
   const mine = onNow(core.programsFor(ch), now);
   if (!mine) return null; // no listing: there's no way to check a backup shows the same thing
@@ -96,4 +147,4 @@ function findBackup(core, channelId, skip = [], now = Date.now()) {
   return null;
 }
 
-module.exports = { network, callsign, sameShow, findBackup };
+module.exports = { network, callsign, cableKey, sameShow, findBackup };

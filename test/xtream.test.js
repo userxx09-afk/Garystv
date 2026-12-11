@@ -58,3 +58,20 @@ test('Start over: catch-up address in the panel\'s own clock', () => {
   const t = 'http://p.example/timeshift/u/p/{duration}/{start}/42.ts';
   assert.strictEqual(x.catchupUrl(t, -360, Date.UTC(2026, 10, 17, 1, 0), 64.2), 'http://p.example/timeshift/u/p/65/2026-11-16:19-00/42.ts');
 });
+
+test('Xtream login: a panel that answers "not found" for a moment gets one more try', async () => {
+  let calls = 0;
+  const server = http.createServer((req, res) => {
+    calls++;
+    if (calls === 1) { res.writeHead(404); return res.end(); } // the hiccup
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ user_info: { auth: 1, status: 'Active' } }));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const { base: used } = await xtream.login({ servers: base, username: 'u', password: 'p' }, 10);
+    assert.equal(used, base);
+    assert.equal(calls, 2);
+  } finally { server.close(); }
+});
