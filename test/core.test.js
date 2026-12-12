@@ -296,6 +296,62 @@ test('Linked GarysTVs: link with the password, then manage one through the other
   }
 });
 
+test('Home and work sharing: movie and show favorites, Continue watching and watched episodes', async () => {
+  const { DvrCore } = require('../src/core');
+  const { createServer } = require('../src/core/server');
+  const mk = async (name, sid) => {
+    const core = new DvrCore({ dataDir: require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'gtv-vodshare-')) });
+    core.updateSettings({ serverName: name, recordingsDir: core.store.dir });
+    core.store.write('sources', [{ id: sid, type: 'xtream', enabled: true, name: 'Plan 1', tunerCount: 1, config: { servers: 'http://p.example', username: 'u1', password: 'pw' } }]);
+    const srv = createServer(core);
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    // A show with three episodes, without asking a provider.
+    core.vod.show = async (id) => ({ id, name: 'Stick', poster: '', seasons: [{ season: 1, episodes: [1, 2, 3].map((n) => ({ id: `e~${sid}~10${n}~mkv`, season: 1, episode: n, title: '' })) }],
+      next: require('../src/core/vod').nextEpisode([{ episodes: [1, 2, 3].map((n) => ({ id: `e~${sid}~10${n}~mkv` })) }], core.vod.watched[id]) });
+    return { core, srv, base: `http://127.0.0.1:${srv.address().port}` };
+  };
+  const home = await mk('Home', 'h1');
+  const work = await mk('Work', 'w1');
+  const sync = async () => {
+    for (let i = 0; i < 3; i++) {
+      await home.core.sharing.beat(); await work.core.sharing.beat();
+      for (let j = 0; j < 40 && (home.core.sharing.vodPulling || work.core.sharing.vodPulling); j++) await new Promise((r) => setTimeout(r, 25));
+    }
+  };
+  try {
+    work.core.auth.setPassword('workpass1');
+    await fetch(`${home.base}/api/peers`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: work.base, password: 'workpass1', share: true }) });
+    // Favorited at home, and a movie half watched at work: both places have both (each with its own provider id).
+    home.core.vod.setFavorite('m~h1~55~mp4', true, { name: 'Heat' });
+    await work.core.vod.saveProgress('m~w1~77~mp4', { position: 600, duration: 6000, title: 'Ronin' });
+    await sync();
+    assert.deepEqual(Object.keys(work.core.vod.favorites), ['m~w1~55~mp4']);
+    assert.equal(home.core.vod.progress['m~h1~77~mp4'].position, 600);
+    // Episode 1 finished at home: watched there and at work, and episode 2 is Up next at work.
+    await home.core.vod.saveProgress('e~h1~101~mkv', { position: 2900, duration: 3000, title: 'Stick', showId: 's~h1~9' });
+    await sync();
+    assert.deepEqual(Object.keys(work.core.vod.watched['s~w1~9'].eps), ['e~w1~101~mkv']);
+    const up = work.core.vod.continueList().filter((x) => x.next);
+    assert.deepEqual(up.map((x) => [x.id, x.showId, x.subtitle]), [['e~w1~102~mkv', 's~w1~9', 'S1 E2']]);
+    // Episode 2 finished at work: Up next is episode 3 at home, with just one Up next for the show.
+    await work.core.vod.saveProgress('e~w1~102~mkv', { position: 2950, duration: 3000, title: 'Stick', showId: 's~w1~9' });
+    await sync();
+    assert.deepEqual(home.core.vod.continueList().filter((x) => x.next).map((x) => x.id), ['e~h1~103~mkv']);
+    assert.deepEqual(Object.keys(home.core.vod.watched['s~h1~9'].eps).sort(), ['e~h1~101~mkv', 'e~h1~102~mkv']);
+    // Taken off at one place: off at the other, and it doesn't come back.
+    work.core.vod.setFavorite('m~w1~55~mp4', false);
+    await work.core.vod.saveProgress('m~w1~77~mp4', { position: 600, duration: 6000, remove: true });
+    work.core.vod.setWatched('e~w1~101~mkv', 's~w1~9', false);
+    await sync();
+    assert.deepEqual(home.core.vod.favorites, {});
+    assert.equal(home.core.vod.progress['m~h1~77~mp4'], undefined);
+    assert.deepEqual(Object.keys(home.core.vod.watched['s~h1~9'].eps), ['e~h1~102~mkv']);
+    assert.deepEqual(work.core.vod.favorites, {});
+  } finally {
+    for (const x of [home, work]) { x.srv.close(); x.core.timeshift.stopAll(); x.core.sharing.stop(); }
+  }
+});
+
 test('Home and work sharing: plans in use, lists, channel numbers and recordings', async () => {
   const { DvrCore } = require('../src/core');
   const { createServer } = require('../src/core/server');

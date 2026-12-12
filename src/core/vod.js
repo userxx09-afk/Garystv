@@ -159,8 +159,30 @@ class Vod {
   }
   writeProgress(all) {
     // Keep the 40 most recent.
-    const keep = Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, 40);
-    this.core.store.write('vodprogress', Object.fromEntries(keep));
+    const keep = Object.fromEntries(Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, 40));
+    const before = this.progress;
+    this.forget(Object.keys(before).filter((id) => !keep[id]).map((id) => `p|${id}`));
+    this.core.store.write('vodprogress', keep);
+    this.told();
+  }
+
+  // Something here changed: a linked GarysTV that shares hears of it (sharing.js).
+  told() { if (typeof this.core.emit === 'function') this.core.emit('vod'); }
+
+  // What was taken off here (a finished or removed Continue watching, an unfavorited title, an
+  // episode marked not watched), and when: { 'p|<id>' | 'f|<id>' | 'w|<episode id>': at }.
+  // A linked GarysTV that shares (sharing.js) takes it off there too, unless it changed it later.
+  get gone() { return this.core.store.read('vodgone', {}); }
+  forget(keys, at = Date.now()) {
+    if (!keys.length) return;
+    const all = { ...this.gone };
+    for (const k of keys) all[k] = Math.max(all[k] || 0, at);
+    this.writeGone(all);
+  }
+  writeGone(all) {
+    // Kept for 60 days, at most 1000: long enough for the other place to hear of it.
+    const old = Date.now() - 60 * 86400000;
+    this.core.store.write('vodgone', Object.fromEntries(Object.entries(all).filter(([, t]) => t > old).sort((a, b) => b[1] - a[1]).slice(0, 1000)));
   }
 
   // Watched episodes, per show: { [showId]: { eps: { [episodeId]: at }, last: episodeId, at } }.
@@ -170,11 +192,15 @@ class Vod {
     const all = { ...this.watched };
     const w = { eps: {}, ...(all[showId] || {}) };
     w.eps = { ...w.eps };
-    if (on) { w.eps[epId] = Date.now(); w.last = epId; w.at = Date.now(); } else { delete w.eps[epId]; if (w.last === epId) delete w.last; }
+    if (on) { w.eps[epId] = Date.now(); w.last = epId; w.at = Date.now(); } else { delete w.eps[epId]; if (w.last === epId) delete w.last; this.forget([`w|${epId}`]); }
     all[showId] = w;
     // Keep the 200 most recently watched shows.
-    this.core.store.write('vodwatched', Object.fromEntries(Object.entries(all).sort((a, b) => (b[1].at || 0) - (a[1].at || 0)).slice(0, 200)));
+    this.writeWatched(all);
     return { on: !!on };
+  }
+  writeWatched(all) {
+    this.core.store.write('vodwatched', Object.fromEntries(Object.entries(all).sort((a, b) => (b[1].at || 0) - (a[1].at || 0)).slice(0, 200)));
+    this.told();
   }
   // Mark from the episode list (watched on another device, or by mistake), then refresh Up next.
   async markWatched(epId, showId, on) {
@@ -206,8 +232,9 @@ class Vod {
     if (!/^[ms]~[^~]+~\d+/.test(String(id))) throw new Error('Only a movie or a show can be a favorite.');
     const all = { ...this.favorites };
     if (on) all[id] = { name: String(item.name || ''), poster: String(item.poster || ''), year: String(item.year || ''), rating: item.rating || null, at: Math.max(Date.now(), ...Object.values(all).map((f) => f.at + 1)) }; // newest first, even within a millisecond
-    else delete all[id];
+    else { delete all[id]; this.forget([`f|${id}`]); }
     this.core.store.write('vodfavs', all);
+    this.told();
     return { on: !!on };
   }
   favoriteList() { return Object.entries(this.favorites).map(([id, f]) => ({ id, ...f })).sort((a, b) => b.at - a.at); }
