@@ -435,6 +435,7 @@ function createServer(core) {
     ['POST', '/api/peer/beat', (q, b, p, req) => sharing.receive(peerOnly(req), b)],
     ['GET', '/api/peer/shared', (q, b, p, req) => { peerOnly(req); return sharing.shared(); }],
     ['POST', '/api/peer/yield', (q, b, p, req) => sharing.yieldPlan(peerOnly(req), b)],
+    ['GET', '/api/peer/vod', (q, b, p, req) => { peerOnly(req); return sharing.sharedVod(); }],
     // Other locations (auth.js): the password they sign in with, and the devices signed in.
     ['GET', '/api/remote', (q, b, p, req) => ({ ...auth.overview(), home: req.who.home, me: req.who.login ? req.who.login.id : null })],
     ['PUT', '/api/remote/password', (q, b) => auth.setPassword(b.password)],

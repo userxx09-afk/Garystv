@@ -6,6 +6,10 @@
 //   - Lists and channel choices (favorites lists; your numbers, hidden, pinned, guide listing):
 //     whichever place changed them last, the other copies.
 //   - Recordings: each lists the other's too, played through this GarysTV.
+//   - Movies and shows (vod.js): favorites, Continue watching (where you stopped, and each show's
+//     Up next) and watched episodes. These are merged item by item, newest change winning, so
+//     watching at both places at once loses nothing: finish an episode at one and the next one
+//     is Up next at the other.
 // Timers stay with the place that set them (each records its own).
 const crypto = require('crypto');
 const { planKey } = require('./tuners');
@@ -23,6 +27,7 @@ class Sharing {
     this.core = core;
     this.peers = peers;
     this.recs = new Map(); // peer id -> { at, list }
+    this.vodSeen = new Map(); // peer id -> its vodAt last merged here
     this.applying = false;
     core.on('tuners', () => this.soon());
     core.on('changed', (what) => {
@@ -30,6 +35,15 @@ class Sharing {
       if (what === 'rules') this.soon(); // what's about to record changed
     });
     core.on('choices', () => { if (!this.applying) { this.stamp('choicesAt'); this.soon(); } });
+    // Progress is saved every few seconds while playing: tell the other place a few seconds after it settles.
+    core.on('vod', () => {
+      if (this.applying) return;
+      this.stamp('vodAt');
+      clearTimeout(this.vodTimer);
+      this.vodTimer = setTimeout(() => this.beat(), 3000);
+      this.vodTimer.unref();
+    });
+    if (!this.stamps.vodAt) this.stamp('vodAt'); // first start with this: the other place merges what's here
     this.timer = setInterval(() => this.beat(), BEAT_MS);
     this.timer.unref();
     setTimeout(() => this.beat(), 5000).unref();
@@ -40,7 +54,7 @@ class Sharing {
   stamp(k, at = Date.now()) { this.core.store.write('syncstamps', { ...this.stamps, [k]: at }); }
 
   // Just linked with sharing: this place's lists and choices go over to the other.
-  linked() { this.stamp('favlistsAt'); this.stamp('choicesAt'); this.soon(); }
+  linked() { this.stamp('favlistsAt'); this.stamp('choicesAt'); this.stamp('vodAt'); this.soon(); }
 
   soon() {
     clearTimeout(this.soonTimer);
@@ -48,7 +62,7 @@ class Sharing {
     this.soonTimer.unref();
   }
 
-  stop() { clearInterval(this.timer); clearTimeout(this.soonTimer); }
+  stop() { clearInterval(this.timer); clearTimeout(this.soonTimer); clearTimeout(this.vodTimer); }
 
   // ---------- plans ----------
   // Timers here for the next week, by plan, for the other place's scheduler.
@@ -92,6 +106,13 @@ class Sharing {
     const mine = this.stamps, theirs = b.stamps || {};
     if ((theirs.favlistsAt || 0) > (mine.favlistsAt || 0) || (theirs.choicesAt || 0) > (mine.choicesAt || 0)) {
       this.pull(p).catch((e) => this.core.note(`sharing with ${p.name}: ${e.message}`));
+    }
+    // Movies and shows: merged whenever they changed there since the last merge (and once after a start).
+    if (theirs.vodAt && theirs.vodAt !== this.vodSeen.get(p.id) && !this.vodPulling) {
+      this.vodPulling = true;
+      this.pullVod(p).then(() => this.vodSeen.set(p.id, theirs.vodAt))
+        .catch((e) => this.core.note(`sharing movies and shows with ${p.name}: ${e.message}`))
+        .finally(() => { this.vodPulling = false; });
     }
   }
 
@@ -177,6 +198,115 @@ class Sharing {
       }
     } finally {
       this.applying = false;
+    }
+  }
+
+  // ---------- movies and shows ----------
+  // Their ids carry this GarysTV's provider id (m~<source>~..., e~, s~); between places it's the plan.
+  vodMaps() {
+    const keyOf = new Map(this.core.sources.map((s) => [s.id, planKey(s)]));
+    const srcOf = new Map(this.core.sources.map((s) => [planKey(s), s.id]));
+    const swap = (map) => (id) => {
+      const m = /^([mes])~([^~]+)~(.+)$/.exec(String(id || ''));
+      return m && map.has(m[2]) ? `${m[1]}~${map.get(m[2])}~${m[3]}` : null;
+    };
+    const key = (fn) => (k) => { const i = String(k).indexOf('|'); const id = i > 0 ? fn(k.slice(i + 1)) : null; return id ? `${k.slice(0, i)}|${id}` : null; };
+    const out = swap(keyOf), inn = swap(srcOf);
+    return { out, in: inn, keyOut: key(out), keyIn: key(inn) };
+  }
+
+  // What the other place merges: this place's movies and shows, by plan.
+  sharedVod() {
+    const vod = this.core.vod;
+    const m = this.vodMaps();
+    const each = (obj, fn) => Object.fromEntries(Object.entries(obj).map(([k, v]) => fn(k, v)).filter((x) => x && x[0]));
+    return {
+      progress: each(vod.progress, (id, v) => [m.out(id), { ...v, showId: v.showId ? m.out(v.showId) : null }]),
+      favorites: each(vod.favorites, (id, v) => [m.out(id), v]),
+      watched: each(vod.watched, (sid, w) => [m.out(sid), { eps: each(w.eps || {}, (ep, at) => [m.out(ep), at]) }]),
+      gone: each(vod.gone, (k, at) => [m.keyOut(k), at]),
+    };
+  }
+
+  async pullVod(p) {
+    const d = await this.peers.call(p, 'GET', '/api/peer/vod', null, 30000);
+    this.mergeVod(d, p.name);
+  }
+
+  // Item by item: the newer of the two wins, and something taken off at either place stays off
+  // unless it came back after that.
+  mergeVod(d, from = 'the other place') {
+    const vod = this.core.vod;
+    const m = this.vodMaps();
+    const gone = { ...vod.gone };
+    for (const [k, at] of Object.entries(d.gone || {})) { const key = m.keyIn(k); if (key && !((gone[key] || 0) >= at)) gone[key] = at; }
+    const off = (key, at) => (gone[key] || 0) >= (at || 0);
+
+    const progress = { ...vod.progress };
+    for (const [pid, v] of Object.entries(d.progress || {})) {
+      const id = m.in(pid);
+      if (!id || !v || off(`p|${id}`, v.at) || (progress[id] && progress[id].at >= v.at)) continue;
+      progress[id] = { ...v, showId: v.showId ? m.in(v.showId) : null };
+    }
+    for (const id of Object.keys(progress)) if (off(`p|${id}`, progress[id].at)) delete progress[id];
+
+    const favorites = { ...vod.favorites };
+    for (const [pid, v] of Object.entries(d.favorites || {})) {
+      const id = m.in(pid);
+      if (!id || !v || off(`f|${id}`, v.at) || (favorites[id] && favorites[id].at >= v.at)) continue;
+      favorites[id] = v;
+    }
+    for (const id of Object.keys(favorites)) if (off(`f|${id}`, favorites[id].at)) delete favorites[id];
+
+    const watched = { ...vod.watched };
+    for (const [psid, w] of Object.entries(d.watched || {})) {
+      const sid = m.in(psid);
+      if (!sid) continue;
+      const mine = { eps: {}, ...(watched[sid] || {}) };
+      const eps = { ...mine.eps };
+      for (const [pep, at] of Object.entries((w && w.eps) || {})) { const ep = m.in(pep); if (ep && !off(`w|${ep}`, at) && !((eps[ep] || 0) >= at)) eps[ep] = at; }
+      watched[sid] = { ...mine, eps };
+    }
+    for (const [sid, w] of Object.entries(watched)) {
+      const eps = { ...(w.eps || {}) };
+      for (const ep of Object.keys(eps)) if (off(`w|${ep}`, eps[ep])) delete eps[ep];
+      const latest = Object.entries(eps).sort((a, b) => b[1] - a[1])[0];
+      // The last one watched (Up next counts on from it) is whichever was watched most recently, at either place.
+      const changed = JSON.stringify(eps) !== JSON.stringify(w.eps || {});
+      watched[sid] = { ...w, eps, ...(changed ? { last: latest ? latest[0] : undefined, at: latest ? Math.max(w.at || 0, latest[1]) : w.at } : {}) };
+      if (!watched[sid].last) delete watched[sid].last;
+    }
+
+    // One Up next per show (the newest), and none for an episode already watched.
+    const upNext = new Map();
+    for (const [id, v] of Object.entries(progress)) {
+      if (!v.next) continue;
+      const w = watched[v.showId];
+      if (w && w.eps && w.eps[id]) { delete progress[id]; continue; }
+      const had = upNext.get(v.showId);
+      if (had && progress[had].at >= v.at) delete progress[id];
+      else { if (had) delete progress[had]; upNext.set(v.showId, id); }
+    }
+
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const was = { progress: vod.progress, favorites: vod.favorites, watched: vod.watched };
+    this.applying = true;
+    try {
+      vod.writeGone(gone);
+      if (!same(progress, was.progress)) vod.writeProgress(progress);
+      if (!same(favorites, was.favorites)) { this.core.store.write('vodfavs', favorites); this.core.emit('vod'); }
+      if (!same(watched, was.watched)) vod.writeWatched(watched);
+    } finally {
+      this.applying = false;
+    }
+    const n = ['progress', 'favorites', 'watched'].filter((k) => !same({ progress, favorites, watched }[k], was[k]));
+    if (n.length) {
+      // Changed here by the merge: the other place may not have all of this yet.
+      this.stamp('vodAt');
+      // Where you stopped changes every few seconds while something plays there: not worth a line in the log.
+      const told = n.filter((k) => k !== 'progress');
+      if (told.length) this.core.note(`movies and shows: copied ${told.map((k) => ({ favorites: 'favorites', watched: 'watched episodes' }[k])).join(' and ')} from ${from}`);
+      this.core.changed('vod');
     }
   }
 
