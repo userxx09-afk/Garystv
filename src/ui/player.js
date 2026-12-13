@@ -741,9 +741,11 @@ const Player = {
 
   // VLC as the backup player: the VLC app on a Fire TV or Android phone (the video comes from
   // GarysTV's /direct/ address), or VLC on the PC that runs GarysTV.
+  // Not while managing the other location: VLC would open on that location's computer, out of sight.
+  // (Fire TV / Android VLC still works: it plays here, through this GarysTV.)
   canVlc() {
     if (window.GTVAndroid && GTVAndroid.openVlc) return true;
-    return !window.GTV_SERVER && !!App.state.status.vlc;
+    return !window.GTV_SERVER && !MANAGING && !!App.state.status.vlc;
   },
   async openVlc(kind, id, item) {
     const title = (item && item.title) || (kind === 'live' && (App.state.channels.find((c) => c.id === id) || {}).name) || (App.recordings.find((r) => r.id === id) || {}).title || 'GarysTV';
@@ -751,6 +753,8 @@ const Player = {
     try {
       if (window.GTVAndroid && GTVAndroid.openVlc) {
         GTVAndroid.openVlc(server(`/direct/${kind}/${encodeURIComponent(id)}`), title);
+      } else if (MANAGING) {
+        toast(`VLC would open on the computer at ${MANAGING.name}. Go back to this GarysTV to use VLC here.`);
       } else {
         await api.post('/api/external-play', { kind, id });
         toast('Opening in VLC...');
