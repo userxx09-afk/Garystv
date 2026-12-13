@@ -598,7 +598,17 @@ function createServer(core) {
     ['POST', '/api/alexa/status', (q, b) => alexa.status(b)],
     ['POST', '/api/alexa/unlink', (q, b) => alexa.unlink(b)],
     ['POST', '/api/alexa/next', (q, b) => alexa.next(b)], // long poll, up to ~25s
-    ['GET', '/api/app-update', () => (core.appUpdater ? core.appUpdater.status() : { supported: false })],
+    // Settings > Status > Restart: stop and start GarysTV again from a TV, phone or the other location
+    // (a stream that won't start, a stuck tuner). headless.js / main.js say how (core.restart).
+    ['POST', '/api/restart', (q, b, p, req) => {
+      if (!core.restart) throw new Error('This GarysTV can\'t restart itself. Restart it on the computer it runs on.');
+      if (core.active.size && !b.force) throw new Error(`${core.active.size} recording${core.active.size === 1 ? ' is' : 's are'} in progress. Restart anyway to stop ${core.active.size === 1 ? 'it' : 'them'}.`);
+      const from = req.who.peer ? `linked GarysTV ${req.who.peer.name || ''}`.trim() : String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+      core.note(`Restart asked for from ${from}${core.active.size ? ` (stopping ${core.active.size} recording${core.active.size === 1 ? '' : 's'})` : ''}.`);
+      setTimeout(() => core.restart(), 500); // answer first
+      return { restarting: true };
+    }],
+    ['GET', '/api/app-update', () =>(core.appUpdater ? core.appUpdater.status() : { supported: false })],
     ['POST', '/api/app-update/check', () => (core.appUpdater ? core.appUpdater.check() : null)],
     ['POST', '/api/app-update/install', () => { if (!core.appUpdater) throw new Error('This GarysTV has no updater.'); return core.appUpdater.install(); }],
     ['POST', '/api/external-play', async (q, b) => {

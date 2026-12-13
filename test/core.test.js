@@ -503,3 +503,33 @@ test('padding: games end later by default; a timer\'s own choice and End later w
   assert.equal(jobs['Big Game'].recEnd, game.end + 90 * 60000);
   assert.equal(jobs['Big Game'].extraMin, 60);
 });
+
+test('Restart from a TV (Settings > Status)', async () => {
+  const { DvrCore } = require('../src/core');
+  const { createServer } = require('../src/core/server');
+  const core = new DvrCore({ dataDir: require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'gtv-restart-')) });
+  core.updateSettings({ recordingsDir: core.store.dir });
+  const srv = createServer(core);
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const post = (body) => fetch(`${base}/api/restart`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    // No way to restart (e.g. an old host): says so.
+    let r = await post({});
+    assert.equal(r.status, 400);
+    assert.match((await r.json()).error, /can't restart itself/);
+    let restarts = 0;
+    core.restart = () => { restarts++; };
+    // Something recording: asks first, unless told to go ahead.
+    core.active.set('x', { handle: { stop() {}, done: Promise.resolve() } });
+    r = await post({});
+    assert.match((await r.json()).error, /1 recording is in progress/);
+    r = await post({ force: true });
+    assert.deepEqual(await r.json(), { restarting: true });
+    core.active.clear();
+    await new Promise((res) => setTimeout(res, 700)); // it answers first, then restarts
+    assert.equal(restarts, 1);
+  } finally {
+    srv.closeAllConnections(); srv.close(); core.timeshift.stopAll(); core.sharing.stop();
+  }
+});
