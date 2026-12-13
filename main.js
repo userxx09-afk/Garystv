@@ -140,6 +140,12 @@ app.whenReady().then(async () => {
   port = await listen(createServer(core), core.settings.port);
   core.tools.autoInstall(); // ffmpeg and VLC, if this PC doesn't have them yet
   setupUpdates(app, core);
+  // Settings > Status > Restart (from a TV): start again the same way, staying in the tray if the window was hidden.
+  core.restart = () => {
+    const args = process.argv.slice(1).filter((a) => a !== '--hidden');
+    app.relaunch({ args: win && win.isVisible() ? args : [...args, '--hidden'] });
+    app.quit(); // before-quit lets recordings finish writing first
+  };
 
   app.setLoginItemSettings({ openAtLogin: !!core.settings.startWithWindows, args: ['--hidden'] });
   core.on('changed', () => {

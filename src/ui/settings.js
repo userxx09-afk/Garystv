@@ -1340,11 +1340,38 @@ const SettingsView = {
     el.textContent = lines.join('\n');
   },
 
+  // Settings > Status > Restart: the server stops and starts again (POST /api/restart), then this
+  // screen waits for it to answer again and reloads, so the TV is back on a fresh connection.
+  async restartServer() {
+    const st = App.state.status;
+    const rec = st.recordingNow || 0;
+    const name = MANAGING ? MANAGING.name : st.name || 'GarysTV';
+    if (!(await Modal.confirm(`Restart ${name}?`, `GarysTV on ${name} stops and starts again, which takes about half a minute. Anyone watching loses the picture until it's back.${rec ? ` ${rec} recording${rec === 1 ? '' : 's'} in progress will stop.` : ''}`, 'Restart'))) return;
+    try { await api.post('/api/restart', { force: true }); } catch (e) { toast(e.message, 6000); return; }
+    toast(`Restarting ${name}. This screen comes back by itself.`, 10000);
+    const ping = () => fetch(server('/api/ping'), { cache: 'no-store' }).then((r) => r.ok && r.json()).then((p) => !!(p && p.app)).catch(() => false);
+    const started = Date.now();
+    let wentDown = false;
+    const tick = async () => {
+      const up = await ping();
+      if (!up) wentDown = true;
+      // Back once it has gone away and answers again (or still answering after 20s: it restarted in between checks).
+      if (up && (wentDown || Date.now() - started > 20000)) { location.reload(); return; }
+      if (Date.now() - started > 180000) { toast(`${name} hasn't come back after 3 minutes. Check the computer it runs on.`, 10000); return; }
+      setTimeout(tick, 2000);
+    };
+    setTimeout(tick, 1500);
+  },
+
   status(pane) {
     const st = App.state.status;
     const here = window.GTV_SERVER ? `<div class="box"><h3>Connected to</h3><div id="whichPc">${esc(window.GTV_SERVER.replace(/^https?:\/\//, ''))}</div>
       <div class="s">If your channels or movies are missing, this TV may be on a different GarysTV (the PC instead of the home server).</div>
-      <span class="btn nav" id="switchPc" data-key="switch">Connect to a different GarysTV</span></div>` : '';
+      <span class="btn nav" id="switchPc" data-key="switch">Connect to a different GarysTV</span>
+      <span class="btn nav" id="restartPc" data-key="restart">Restart ${MANAGING ? `GarysTV at ${esc(MANAGING.name)}` : 'the GarysTV server'}</span>
+      <div class="s">Restart it when channels won't start or playback is stuck. Everyone watching loses the picture for about half a minute.</div></div>`
+      : `<div class="box"><h3>Restart</h3><span class="btn nav" id="restartPc" data-key="restart">Restart GarysTV${MANAGING ? ` at ${esc(MANAGING.name)}` : ''}</span>
+      <div class="s">When channels won't start or playback is stuck. The TVs lose the picture for about half a minute.</div></div>`;
     const tools = st.tools || {};
     const where = window.GTV_SERVER ? ' on the computer running GarysTV' : '';
     // An Install button (Windows: winget), what's happening, or how to get it on the home server.
@@ -1367,6 +1394,7 @@ const SettingsView = {
       ${here}<div class="box"><h3>Playback health</h3><div class="s">Why live TV stuttered: the channel's own stream, the GarysTV computer, the network to the TV, or GarysTV itself. Move down onto it, then ↑↓ scroll.</div><pre class="log nav" data-key="status-health" id="health">Loading...</pre></div>
       <div class="box"><h3>Activity log</h3><div class="s">Move down onto the log, then ↑↓ scroll it.</div><pre class="log nav" data-key="status-log">${esc(st.log.join('\n')) || 'Nothing yet.'}</pre></div>`;
     this.health();
+    $('#restartPc', pane).onclick = () => this.restartServer();
     if (here) {
       $('#switchPc', pane).onclick = () => window.GTV_SWITCH();
       api.get('/api/ping').then((p) => { const el = $('#whichPc'); if (el) el.innerHTML = `<b>${esc(p.name)}</b> at ${esc(window.GTV_SERVER.replace(/^https?:\/\//, ''))} · ${st.platform === 'linux' ? 'home server' : 'Windows PC'}`; }).catch(() => {});

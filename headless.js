@@ -59,15 +59,21 @@ async function main() {
 
   // systemd stop / Ctrl-C: let recordings finish writing, then exit.
   let stopping = false;
-  const stop = async () => {
+  const stop = async ({ restart = false } = {}) => {
     if (stopping) return;
     stopping = true;
     server.close();
     await core.shutdown().catch(() => {});
+    // Restart (Settings > Status): under systemd (it sets INVOCATION_ID), just exit and
+    // Restart=always starts it again in a few seconds. Started by hand: start a fresh copy first.
+    if (restart && !process.env.INVOCATION_ID) {
+      require('child_process').spawn(process.execPath, process.argv.slice(1), { detached: true, stdio: 'inherit' }).unref();
+    }
     process.exit(0);
   };
-  process.on('SIGTERM', stop);
-  process.on('SIGINT', stop);
+  core.restart = () => stop({ restart: true });
+  process.on('SIGTERM', () => stop());
+  process.on('SIGINT', () => stop());
 }
 
 main().catch((e) => { console.error(e); process.exit(1); });
