@@ -26,6 +26,7 @@ const { ToolInstaller } = require('./installer');
 const { Auth } = require('./auth');
 const { Peers } = require('./peers');
 const { Sharing, remoteRecording } = require('./sharing');
+const { TapperSync } = require('./tapper-sync');
 const { Arlo } = require('./arlo');
 const { Alexa } = require('./alexa');
 const { StreamQuality } = require('./stream-quality');
@@ -370,6 +371,8 @@ function createServer(core) {
   core.on('changed', (what) => broadcast({ what }));
   const arlo = core.arlo = new Arlo(core, broadcast);
   const vod = core.vod = new Vod(core);
+  // Tapper IPTV sync (tapper-sync.js): where you stopped and watched episodes, through Google Drive.
+  const tapperSync = core.tapperSync = new TapperSync(core, { env: () => family.env, timers: !process.env.NODE_TEST_CONTEXT });
   const tmdb = core.tmdb = new Tmdb(core);
   const trending = core.trending = new Trending(core, tmdb); // Movies/Shows > Trending, Home > Popular right now
   const quality = core.quality = new StreamQuality(core.store); // what played well here goes first
@@ -423,7 +426,7 @@ function createServer(core) {
     ['GET', '/api/ping', () => ({ app: 'GarysTV', name: require('os').hostname(), platform: process.platform, addresses: lanAddresses() })], // TV app looks for this when searching the network
     ['GET', '/api/state', () => ({
       // The TMDb key itself stays on the server; screens only learn whether there is one.
-      settings: { ...core.settings, tmdbKey: undefined, tmdbKeyFrom: tmdb.keySource(), alexaKey: undefined }, images: true, types: core.describeTypes(), sources: core.sources, guides: core.guides,
+      settings: { ...core.settings, tmdbKey: undefined, tmdbKeyFrom: tmdb.keySource(), alexaKey: undefined, googleClientSecret: undefined }, images: true, types: core.describeTypes(), sources: core.sources, guides: core.guides,
       // Not the stream addresses: the screens play through /stream, and IPTV ones hold the login.
       channels: core.channels.map(({ streamUrl, catchupUrl, ...c }) => c), // both hold the IPTV login
       guideChannels: core.guideData.channels.map(({ id, names, number, providerName }) => ({ id, names, number, providerName })),
@@ -450,6 +453,12 @@ function createServer(core) {
     ['DELETE', '/api/favlists/:id', (q, b, p) => core.removeFavList(p.id)],
     ['POST', '/api/favlists/:id/toggle', (q, b, p) => core.toggleFavChannel(p.id, String(b.channelId || ''), b.on)],
     // Movies and shows from IPTV providers (core/vod.js). kind: movies | shows
+    // Tapper IPTV sync (Settings > Movies & Shows).
+    ['GET', '/api/tapper-sync', () => tapperSync.overview()],
+    ['PUT', '/api/tapper-sync/client', (q, b) => { core.updateSettings({ googleClientId: String(b.id || '').trim(), googleClientSecret: String(b.secret || '').trim() }); return tapperSync.overview(); }],
+    ['POST', '/api/tapper-sync/signin', () => tapperSync.startSignIn()],
+    ['POST', '/api/tapper-sync/now', () => tapperSync.sync()],
+    ['DELETE', '/api/tapper-sync', () => { tapperSync.signOut(); return tapperSync.overview(); }],
     ['GET', '/api/vod', () => {
       const fav = vod.favoriteList();
       tmdb.warm('movies', fav.filter((f) => kindOf(f.id) === 'movies'));

@@ -148,6 +148,7 @@ class Vod {
     const all = { ...this.progress };
     const done = duration > 0 && position / duration > 0.92;
     const had = all[id];
+    if (done) this.finished(id);
     if (done || remove || (position < 30 && !(had && had.next))) delete all[id]; // a peek at Up next (under 30s) leaves it there
     else if (position >= 30) all[id] = { position, duration, title: String(title || ''), subtitle: String(subtitle || ''), poster: String(poster || ''), showId: showId || null, at: Date.now() };
     this.writeProgress(all);
@@ -164,6 +165,25 @@ class Vod {
     this.forget(Object.keys(before).filter((id) => !keep[id]).map((id) => `p|${id}`));
     this.core.store.write('vodprogress', keep);
     this.told();
+  }
+
+  // Movies and episodes played to the end here, and when: { [id]: at }. Tapper IPTV sync
+  // (tapper-sync.js) tells that apart from one taken off Continue watching. The newest 300.
+  get finishedAt() { return this.core.store.read('vodfinished', {}); }
+  finished(id, at = Date.now()) {
+    const all = { ...this.finishedAt, [id]: at };
+    this.core.store.write('vodfinished', Object.fromEntries(Object.entries(all).sort((a, b) => b[1] - a[1]).slice(0, 300)));
+  }
+
+  // A movie by its provider's stream id -> { id, name, poster, duration } (the id needs the file
+  // type, which only the provider knows). For Tapper IPTV sync, which names movies by stream id alone.
+  async movieByStream(srcId, streamId) {
+    const src = this.provider(srcId);
+    const r = await this.cached(`movieinfo:${srcId}:${streamId}`, () => this.call(src, 'get_vod_info', { vod_id: streamId }));
+    const info = (r && r.info) || {}, data = (r && r.movie_data) || {};
+    if (!data.stream_id && !data.name && !info.name) throw new Error('Not found');
+    const ext = /^[a-z0-9]{1,5}$/i.test(data.container_extension || '') ? data.container_extension : 'mp4';
+    return { id: `m~${src.id}~${streamId}~${ext}`, name: clean(data.name || info.name), poster: info.movie_image || info.cover_big || '', duration: +info.duration_secs || 0 };
   }
 
   // Something here changed: a linked GarysTV that shares hears of it (sharing.js).
@@ -286,4 +306,4 @@ function topRated(items, { from, to, min, limit = 200, tier = () => 0 } = {}) {
     .slice(0, limit);
 }
 
-module.exports = { Vod, clean, wordsOf, nextEpisode, topRated };
+module.exports = { Vod, clean, wordsOf, nextEpisode, topRated, epLabel };

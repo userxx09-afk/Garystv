@@ -685,7 +685,9 @@ const SettingsView = {
         <div>${from === 'settings' ? '✅ A key is saved.' : from === 'secrets' ? "✅ Using the key from the server's secrets file." : from === 'linked' ? '✅ No key here, so a linked GarysTV (Other locations) looks titles up with its key.' : '⚠️ No key yet, so Movies and Shows only show what your IPTV provider lists.'}</div>
         <div class="field"><label>${from ? 'Replace the key' : 'TMDb key'}</label><input id="tmdbKey" type="password" autocomplete="off" class="nav" placeholder="Paste the key here"></div>
         <div class="actions"><div class="btn nav primary" id="tmdbSave">Save key</div>${from === 'settings' ? '<div class="btn nav danger" id="tmdbDel">Remove key</div>' : ''}<div class="btn nav" id="tmdbClear">Clear saved info</div></div>
-        <div class="s" style="font-size:.85rem">This product uses the TMDb API but is not endorsed or certified by TMDb. Free for personal, non-commercial use.</div></div>`;
+        <div class="s" style="font-size:.85rem">This product uses the TMDb API but is not endorsed or certified by TMDb. Free for personal, non-commercial use.</div></div>
+      <div class="box"><h3>Tapper IPTV sync</h3><div id="tapperSync" class="s">Loading...</div></div>`;
+    this.tapperSync($('#tapperSync', pane));
     const input = $('#tmdbKey', pane);
     input._onFocus = () => input.focus();
     $('#tmdbSave', pane).onclick = async () => {
@@ -699,6 +701,48 @@ const SettingsView = {
     const del = $('#tmdbDel', pane);
     if (del) del.onclick = async () => { await api.put('/api/settings', { tmdbKey: '' }); toast('Key removed'); };
     $('#tmdbClear', pane).onclick = async () => { await api.post('/api/tmdb/clear'); toast('Saved movie & show info cleared. It is looked up again as you browse.'); };
+  },
+
+  // Where you stopped and watched episodes, shared with the Tapper IPTV app through its Google
+  // Drive sync folder (core/tapper-sync.js).
+  async tapperSync(box) {
+    let t;
+    try { t = await api.get('/api/tapper-sync'); } catch (e) { box.textContent = e.message; return; }
+    if (!box.isConnected) return;
+    const when = (ms) => (ms ? new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'never');
+    const intro = '<div class="s">Where you stopped in movies and episodes, and which episodes you\'ve watched, are shared with Tapper IPTV through its Google Drive sync folder. Start an episode here and finish it on a Fire TV running Tapper IPTV, or the other way round.</div>';
+    if (!t.configured) {
+      box.innerHTML = `${intro}<div>⚠️ Tapper IPTV's Google client id and secret are needed first (the same ones Tapper IPTV is built with), so GarysTV can see Tapper's sync folder.</div>
+        <div class="field"><label>Google client id</label><input id="tsId" class="nav" data-key="ts-id" autocomplete="off" placeholder="....apps.googleusercontent.com"></div>
+        <div class="field"><label>Google client secret</label><input id="tsSecret" type="password" class="nav" data-key="ts-secret" autocomplete="off"></div>
+        <div class="actions"><div class="btn nav primary" id="tsSave" data-key="ts-save">Save</div></div>`;
+      $('#tsSave', box).onclick = async () => {
+        const id = $('#tsId', box).value.trim(), secret = $('#tsSecret', box).value.trim();
+        if (!id || !secret) { toast('Both are needed.'); return; }
+        try { await api.put('/api/tapper-sync/client', { id, secret }); this.tapperSync(box); } catch (e) { toast(e.message); }
+      };
+      return;
+    }
+    if (!t.signedIn) {
+      box.innerHTML = `${intro}${t.signIn
+        ? `<div style="font-size:1.2rem;margin:.6rem 0">On your phone or computer, go to <b>${esc(t.signIn.url)}</b> and enter <b style="letter-spacing:.1em">${esc(t.signIn.code)}</b></div><div class="s">Sign in with the Google account Tapper IPTV syncs with. This page moves on by itself when you're done.</div>`
+        : `${t.error ? `<div>⚠️ ${esc(t.error)}</div>` : ''}<div class="actions"><div class="btn nav primary" id="tsIn" data-key="ts-in">Sign in to Google Drive</div>${t.clientFrom === 'settings' ? '<div class="btn nav" id="tsClient" data-key="ts-client">Change client id</div>' : ''}</div>`}`;
+      const signIn = $('#tsIn', box);
+      if (signIn) signIn.onclick = async () => { try { await api.post('/api/tapper-sync/signin'); this.tapperSync(box); } catch (e) { toast(e.message); } };
+      const client = $('#tsClient', box);
+      if (client) client.onclick = async () => { await api.put('/api/tapper-sync/client', { id: '', secret: '' }); this.tapperSync(box); };
+      if (t.signIn) setTimeout(() => { if (box.isConnected) this.tapperSync(box); }, 4000);
+      return;
+    }
+    box.innerHTML = `${intro}<div>✅ Signed in as <b>${esc(t.account)}</b>. Last sync: ${esc(when(t.lastSync))}${t.lastResult ? ` (${esc(t.lastResult)})` : ''}.</div>
+      ${t.error ? `<div>⚠️ ${esc(t.error)}</div>` : ''}<div class="s">It syncs every 5 minutes and soon after you watch something.</div>
+      <div class="actions"><div class="btn nav primary" id="tsNow" data-key="ts-now">${t.busy ? 'Syncing...' : 'Sync now'}</div><div class="btn nav danger" id="tsOut" data-key="ts-out">Sign out</div></div>`;
+    $('#tsNow', box).onclick = async () => {
+      toast('Syncing with Tapper IPTV...');
+      try { const r = await api.post('/api/tapper-sync/now'); toast(`Synced with ${r.devices} Tapper device${r.devices === 1 ? '' : 's'}: ${r.in} change${r.in === 1 ? '' : 's'} in, ${r.out} out.`, 5000); } catch (e) { toast(e.message); }
+      this.tapperSync(box);
+    };
+    $('#tsOut', box).onclick = async () => { await api.del('/api/tapper-sync'); toast('Signed out of Google Drive'); this.tapperSync(box); };
   },
 
   // ---------- Xfinity first ----------
