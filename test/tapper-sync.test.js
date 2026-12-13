@@ -137,3 +137,39 @@ test('without the Google client, sign-in says what\'s missing', async () => {
   assert.strictEqual(ts.overview().configured, false);
   await assert.rejects(ts.startSignIn(), /client id and secret/);
 });
+
+test('favorites: My List at Tapper and Favorites here follow each other, newest decision winning', async () => {
+  const { vod, ts, core } = setup();
+  const now = Date.now();
+  const g = fakeGoogle({
+    'tapper-favs-ab12cd34.json': JSON.stringify({ version: 1, device: 'ab12cd34', entries: [
+      { item: 'series-44', source: 'tsrc', on: true, clock: now - 5000, device: 'ab12cd34', title: 'A Show' },
+      { item: 'vod-7', source: 'tsrc', on: true, clock: now - 4000, device: 'ab12cd34' },
+      { item: 'vod-555', source: 'tsrc', on: true, clock: now - 4000, device: 'ab12cd34' }, // not on this plan
+    ] }),
+  });
+  ts.fetch = g.fetchImpl;
+  core.store.write('tappersync', { refresh: 'r', deviceId: 'gtvaaaaa' });
+  await ts.sync();
+  assert.deepStrictEqual(Object.keys(vod.favorites).sort(), ['m~src1~7~mkv', 's~src1~44']);
+  assert.strictEqual(vod.favorites['s~src1~44'].name, 'A Show');
+  assert.deepStrictEqual(JSON.parse(g.files['tapper-favs-gtvaaaaa.json']).entries, [], 'nothing of Tapper\'s goes back as ours');
+
+  // Taken off here: Tapper hears it, under its own source id.
+  await new Promise((r) => setTimeout(r, 5));
+  vod.setFavorite('m~src1~7~mkv', false);
+  const r = await ts.sync();
+  assert.strictEqual(r.out, 1);
+  const mine = JSON.parse(g.files['tapper-favs-gtvaaaaa.json']).entries;
+  assert.deepStrictEqual(mine.map((e) => [e.item, e.on, e.source]), [['vod-7', false, 'tsrc']]);
+  assert.ok(!('local' in mine[0]));
+
+  // Then taken off at Tapper (newer): off here too. An older "on" from another device doesn't bring it back.
+  g.files['tapper-favs-ab12cd34.json'] = JSON.stringify({ version: 1, device: 'ab12cd34', entries: [
+    { item: 'series-44', source: 'tsrc', on: false, clock: Date.now() + 1000, device: 'ab12cd34' },
+    { item: 'vod-7', source: 'tsrc', on: true, clock: now - 4000, device: 'ab12cd34' },
+  ] });
+  await ts.sync();
+  assert.deepStrictEqual(Object.keys(vod.favorites), []);
+  assert.strictEqual((await ts.sync()).out, 0);
+});

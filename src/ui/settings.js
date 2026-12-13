@@ -710,7 +710,7 @@ const SettingsView = {
     try { t = await api.get('/api/tapper-sync'); } catch (e) { box.textContent = e.message; return; }
     if (!box.isConnected) return;
     const when = (ms) => (ms ? new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'never');
-    const intro = '<div class="s">Where you stopped in movies and episodes, and which episodes you\'ve watched, are shared with Tapper IPTV through its Google Drive sync folder. Start an episode here and finish it on a Fire TV running Tapper IPTV, or the other way round.</div>';
+    const intro = '<div class="s">Where you stopped in movies and episodes, which episodes you\'ve watched, and favorite movies and shows are shared with Tapper IPTV through its Google Drive sync folder. Start an episode here and finish it on a Fire TV running Tapper IPTV, or the other way round.</div>';
     if (!t.configured) {
       box.innerHTML = `${intro}<div>⚠️ Tapper IPTV's Google client id and secret are needed first (the same ones Tapper IPTV is built with), so GarysTV can see Tapper's sync folder.</div>
         <div class="field"><label>Google client id</label><input id="tsId" class="nav" data-key="ts-id" autocomplete="off" placeholder="....apps.googleusercontent.com"></div>

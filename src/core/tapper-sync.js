@@ -1,5 +1,5 @@
-// Tapper IPTV sync: where you stopped in movies and episodes, and which episodes you've watched,
-// shared with the Tapper IPTV app through its Google Drive sync folder.
+// Tapper IPTV sync: where you stopped in movies and episodes, which episodes you've watched, and
+// favorite movies and shows (Tapper's My List), shared with the Tapper IPTV app through its Google Drive sync folder.
 //
 // Tapper IPTV keeps a "Tapper IPTV Sync" folder in My Drive. Every device writes only its own
 // file there (tapper-watch-<device id>.json) and reads everyone else's, merging item by item
@@ -20,6 +20,7 @@ const crypto = require('crypto');
 const { epLabel } = require('./vod');
 
 const PREFIX = 'tapper-watch-';
+const FAVS = 'tapper-favs-'; // movies and shows on My List (Tapper's FavoritesSync)
 const FOLDER = 'Tapper IPTV Sync';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const API = 'https://www.googleapis.com/drive/v3';
@@ -222,9 +223,19 @@ class TapperSync {
         const text = await this.drive(`${API}/files/${id}?alt=media`, { raw: true }).catch(() => null);
         try { const j = JSON.parse(text); if (Array.isArray(j.entries)) theirs.push(j); } catch (_) { /* half-written or not Tapper's: next time */ }
       }
-      const got = await this.pullIn(theirs);
-      const sent = await this.pushOut();
+      let got = await this.pullIn(theirs);
+      let sent = await this.pushOut();
       await this.write(files, mine, JSON.stringify(this.shard()));
+      // Favorites: Tapper's My List movies and shows, in their own files.
+      const favFiles = [];
+      for (const [name, id] of files) {
+        if (!name.startsWith(FAVS) || name === `${FAVS}${me}.json`) continue;
+        const text = await this.drive(`${API}/files/${id}?alt=media`, { raw: true }).catch(() => null);
+        try { const j = JSON.parse(text); if (Array.isArray(j.entries)) favFiles.push(j); } catch (_) { /* next time */ }
+      }
+      got += await this.favsIn(favFiles);
+      sent += this.favsOut();
+      await this.write(files, `${FAVS}${me}.json`, JSON.stringify(this.favShard()));
       const result = `${theirs.length} device${theirs.length === 1 ? '' : 's'}: ${got} change${got === 1 ? '' : 's'} in, ${sent} out`;
       this.save({ lastSync: this.now(), lastResult: result, error: '' });
       return { devices: theirs.length, in: got, out: sent };
@@ -401,4 +412,110 @@ class TapperSync {
   }
 }
 
-module.exports = { TapperSync, mergeOne, toTapper, done };
+// ---------- favorites ----------
+// Tapper's rule (FavoritesSync.newer): the newest decision wins; a tie goes to the higher device id.
+function newerFav(a, b) { return b.clock > a.clock ? b : b.clock < a.clock ? a : (b.device > a.device ? b : a); }
+// GarysTV favorite id <-> Tapper item: m~<src>~<stream>~<ext> = vod-<stream>, s~<src>~<series> = series-<series>.
+function favToTapper(id) {
+  const m = /^([ms])~([^~]+)~(\d+)/.exec(String(id || ''));
+  return m ? { item: `${m[1] === 'm' ? 'vod' : 'series'}-${m[3]}`, src: m[2] } : null;
+}
+
+Object.assign(TapperSync.prototype, {
+  favMirror() { return this.core.store.read('tapperfavs', { entries: {} }); },
+
+  favShard() {
+    const entries = Object.values(this.favMirror().entries).filter((e) => e.device === this.deviceId).map(({ local, ...e }) => e);
+    return { version: 1, device: this.deviceId, label: this.shard().label, written: this.now(), entries };
+  },
+
+  // Their My List decisions, merged, then onto Favorites here.
+  async favsIn(files) {
+    const vod = this.core.vod;
+    if (!vod) return 0;
+    const entries = { ...this.favMirror().entries };
+    const changed = [];
+    for (const f of files) {
+      for (const raw of f.entries) {
+        const item = String((raw && raw.item) || '');
+        if (!/^(vod|series)-\d+$/.test(item) || !(+raw.clock > 0)) continue;
+        const e = { item, source: String(raw.source || ''), on: !!raw.on, clock: +raw.clock, device: String(raw.device || f.device || ''), title: String(raw.title || '') };
+        const had = entries[item];
+        const next = had ? newerFav(had, e) : e;
+        if (next === had) continue;
+        entries[item] = had && had.local ? { ...next, local: had.local } : next;
+        if (next.device !== this.deviceId) changed.push(entries[item]);
+      }
+    }
+    this.core.store.write('tapperfavs', { entries });
+    let n = 0;
+    for (const e of changed) {
+      try { if (await this.applyFav(e)) n++; } catch (_) { /* not on this plan: tried again when it changes */ }
+    }
+    return n;
+  },
+
+  async applyFav(e) {
+    const vod = this.core.vod;
+    const favs = { ...vod.favorites };
+    const known = (this.saved.sources || {})[e.source];
+    // Already here under some provider? (Taking off needs no lookup.)
+    const here = e.local || Object.keys(favs).find((id) => { const t = favToTapper(id); return t && t.item === e.item && (!known || t.src === known); });
+    if (!e.on) {
+      if (!here || !favs[here] || favs[here].at > e.clock) return false;
+      delete favs[here];
+      this.core.store.write('vodfavs', favs);
+      vod.forget([`f|${here}`], e.clock);
+      vod.told();
+      return true;
+    }
+    if (here && favs[here]) return false;
+    if ((vod.gone[`f|${here || ''}`] || 0) >= e.clock) return false;
+    const order = [...this.providers()].sort((a, b) => (b.id === known) - (a.id === known));
+    for (const src of order) {
+      try {
+        let id, item;
+        if (e.item.startsWith('vod-')) {
+          const m = await vod.movieByStream(src.id, e.item.slice(4));
+          id = m.id; item = { name: m.name, poster: m.poster, year: '', rating: null };
+        } else {
+          id = `s~${src.id}~${e.item.slice(7)}`;
+          const show = await vod.show(id);
+          item = { name: show.name, poster: show.poster, year: show.year || '', rating: show.rating || null };
+        }
+        if ((vod.gone[`f|${id}`] || 0) >= e.clock) return false;
+        if (e.source && known !== src.id) this.save({ sources: { ...(this.saved.sources || {}), [e.source]: src.id } });
+        this.core.store.write('vodfavs', { ...vod.favorites, [id]: { ...item, at: e.clock } });
+        const entries = { ...this.favMirror().entries };
+        if (entries[e.item]) { entries[e.item] = { ...entries[e.item], local: id }; this.core.store.write('tapperfavs', { entries }); }
+        vod.told();
+        return true;
+      } catch (_) { /* not this provider */ }
+    }
+    return false;
+  },
+
+  // Favorites added or taken off here since, as this GarysTV's decisions.
+  favsOut() {
+    const vod = this.core.vod;
+    if (!vod) return 0;
+    const entries = { ...this.favMirror().entries };
+    const me = this.deviceId;
+    const srcFor = (src) => Object.entries(this.saved.sources || {}).find(([, v]) => v === src)?.[0] || `garystv-${src}`;
+    let n = 0;
+    const put = (id, on, at, title) => {
+      const t = favToTapper(id);
+      if (!t) return;
+      const had = entries[t.item];
+      if (had && (had.clock >= at || had.on === on)) return; // nothing newer to say
+      entries[t.item] = { item: t.item, source: had && had.source ? had.source : srcFor(t.src), on, clock: Math.max(at, had ? had.clock + 1 : 0), device: me, title: title || (had ? had.title : ''), local: id };
+      n++;
+    };
+    for (const [id, f] of Object.entries(vod.favorites)) put(id, true, f.at || 0, f.name);
+    for (const [k, at] of Object.entries(vod.gone)) if (k.startsWith('f|') && !vod.favorites[k.slice(2)]) put(k.slice(2), false, at);
+    this.core.store.write('tapperfavs', { entries });
+    return n;
+  },
+});
+
+module.exports = { TapperSync, mergeOne, toTapper, done, favToTapper, newerFav };
