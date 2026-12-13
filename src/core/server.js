@@ -78,6 +78,10 @@ function decodeArgs(input, { live, seek = 0, copy = false, silent = false, vod =
     if (input.pre) args.push('-f', 'mpegts', '-i', 'pipe:0'); // from ffmpeg-ac4 (ac4.js), which opens the channel itself
     else {
       if (input.hls) args.push(...HLS_INPUT);
+      // ffmpeg otherwise introduces itself as "Lavf/...", which some IPTV providers turn away with an
+      // odd 4xx ("Server returned 4XX Client Error, but not one of 40{0,1,3,4}") while other players
+      // get the same movie fine. Ask the way the rest of GarysTV asks the provider (HLS already does).
+      if (/^https?:/i.test(input.url) && !input.hls) args.push('-user_agent', 'Mozilla/5.0');
       if (/^https?:/i.test(input.url)) args.push(...RECONNECT);
       // A file still being written: wait at its end for more, and stop 20s after it stops growing.
       if (input.growing) args.push('-follow', '1', '-rw_timeout', '20000000');
