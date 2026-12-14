@@ -155,3 +155,39 @@ test('Top rated: best first, within the years and rating asked, no thin or repea
   assert.deepEqual(topRated(items, { from: 2000 }).map((v) => v.name), ['Great New', 'Okay']);
   assert.deepEqual(topRated(items, { min: 7 }).map((v) => v.name), ['Great New', 'Good Old', 'No Year']);
 });
+
+test('Shows watched to the end come back on Continue watching when a new episode is out', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gtv-neweps-'));
+  const core = { store: new Store(dir), sources: [{ id: 'src1', type: 'xtream', enabled: true }] };
+  const vod = new Vod(core);
+  const { nextEpisode } = require('../src/core/vod');
+  const ep = (n) => ({ id: `e~src1~10${n}~mp4`, season: 1, episode: n, title: `Episode ${n}`, duration: 1800 });
+  let out = [ep(1), ep(2)];
+  vod.show = async (id) => { const seasons = [{ season: 1, episodes: out }]; const w = vod.watched[id] || {}; return { id, name: 'A Show', poster: 'p.jpg', seasons, next: nextEpisode(seasons, w) }; };
+  try {
+    const show = 's~src1~44', other = 's~src1~55';
+    for (const n of [1, 2]) await vod.saveProgress(ep(n).id, { position: 1790, duration: 1800, title: 'A Show', showId: show });
+    assert.equal(vod.continueList().length, 0);
+    assert.equal(vod.watched[show].caughtUp, true);
+    // Nothing new yet: stays off.
+    assert.deepEqual(await vod.newEpisodes({ pause: 0 }), { checked: 1, added: 0 });
+    assert.equal(vod.continueList().length, 0);
+    // Episode 3 comes out: back on as Up next.
+    out = [ep(1), ep(2), ep(3)];
+    assert.equal((await vod.newEpisodes({ pause: 0 })).added, 1);
+    let cont = vod.continueList();
+    assert.deepEqual([cont.length, cont[0].id, cont[0].next, cont[0].subtitle], [1, ep(3).id, true, 'S1 E3']);
+    // Taken off by hand: stays off.
+    await vod.saveProgress(ep(3).id, { remove: true, showId: show });
+    assert.equal(vod.continueList().length, 0);
+    await vod.newEpisodes({ pause: 0 });
+    assert.equal(vod.continueList().length, 0);
+    // A show finished before this check existed (no note) whose Up next was taken off by hand stays off too.
+    const w = { ...vod.watched };
+    w[other] = { eps: { [ep(1).id]: Date.now() }, last: ep(1).id, at: Date.now() };
+    vod.writeWatched(w);
+    vod.forget([`p|${ep(2).id}`]);
+    await vod.newEpisodes({ pause: 0 });
+    assert.equal(vod.continueList().length, 0);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

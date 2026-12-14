@@ -238,11 +238,46 @@ class Vod {
     const all = { ...this.progress };
     for (const [k, v] of Object.entries(all)) if (v.next && v.showId === showId) delete all[k];
     const n = show.next && show.seasons.flatMap((x) => x.episodes).find((e) => e.id === show.next);
+    this.setCaughtUp(showId, !n);
     if (n && !all[n.id]) {
       all[n.id] = { position: 0, duration: n.duration || 0, title: String(title || show.name || ''), subtitle: epLabel(n), poster: String(poster || show.poster || ''),
         showId, next: true, at: Date.now() };
     }
     this.writeProgress(all);
+  }
+  // Caught up on a show (the last episode out is watched): noted on its watched entry, so
+  // newEpisodes() puts it back on Continue watching when the provider adds the next one.
+  setCaughtUp(showId, on) {
+    const all = this.watched;
+    if (!all[showId] || !!all[showId].caughtUp === !!on) return;
+    this.writeWatched({ ...all, [showId]: { ...all[showId], caughtUp: !!on } });
+  }
+
+  // New episodes of shows watched to the end: asks the provider again (not the 6-hour cache) for
+  // each show watched in the last year that has nothing on Continue watching, and puts its new
+  // episode back on as Up next. Runs every few hours (server.js). A show the person took off
+  // Continue watching stays off until there's an episode that wasn't out yet then.
+  async newEpisodes({ pause = 2000 } = {}) {
+    const busy = new Set(Object.values(this.progress).map((p) => p.showId).filter(Boolean));
+    const since = Date.now() - 365 * 86400000;
+    const shows = Object.entries(this.watched).filter(([sid, w]) => /^s~/.test(sid) && w.last && (w.at || 0) > since && !busy.has(sid) && w.caughtUp !== false);
+    let added = 0;
+    for (const [sid] of shows.slice(0, 100)) {
+      const w = this.watched[sid];
+      if (!w || Object.values(this.progress).some((p) => p.showId === sid)) continue; // changed meanwhile
+      let show;
+      try { if (!this.providers().some((s) => s.id === sid.split('~')[1])) continue; this.cache.delete(`show:${sid}`); show = await this.show(sid); } catch { continue; }
+      const eps = show.seasons.flatMap((x) => x.episodes);
+      const from = eps.findIndex((e) => e.id === w.last);
+      const n = show.next && eps.findIndex((e) => e.id === show.next) > from && from >= 0 ? eps.find((e) => e.id === show.next) : null;
+      if (!n) { this.setCaughtUp(sid, true); continue; }
+      // Seen before this check was added (no caughtUp note yet): leave it off if its Up next was taken off by hand.
+      if (w.caughtUp === undefined && this.gone[`p|${n.id}`]) { this.setCaughtUp(sid, false); continue; }
+      await this.queueNext(sid, { title: show.name, poster: show.poster }, show);
+      added++;
+      if (pause) await new Promise((r) => setTimeout(r, pause));
+    }
+    return { checked: shows.length, added };
   }
   continueList() { return Object.entries(this.progress).map(([id, p]) => ({ id, ...p })).sort((a, b) => b.at - a.at); }
 
