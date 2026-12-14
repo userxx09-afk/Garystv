@@ -401,6 +401,11 @@ function createServer(core) {
     const trendSoon = () => trending.lists().then((l) => images.prefetch([...(l.tvDay || []), ...(l.movieDay || [])].map((e) => e.poster))).catch(() => {});
     setTimeout(trendSoon, 2 * 60000).unref();
     setInterval(trendSoon, 4 * 3600000 + 60000).unref();
+    // Shows watched to the end: back on Continue watching when a new episode comes out.
+    let checking = false;
+    const newEpsSoon = () => { if (checking || !vod.providers().length) return; checking = true; vod.newEpisodes().then((r) => { if (r.added) core.note(`movies and shows: ${r.added} show${r.added > 1 ? 's have' : ' has'} a new episode`); }).catch(() => {}).finally(() => { checking = false; }); };
+    setTimeout(newEpsSoon, 5 * 60000).unref();
+    setInterval(newEpsSoon, 6 * 3600000).unref();
   }
   // Movies and shows as the TVs get them: what TMDb already told this server filled in (a
   // poster the provider didn't have, the rating, the year), and the rest of the list looked
