@@ -17,10 +17,13 @@ function setupUpdates(app, core) {
   updater.autoDownload = true;
   updater.autoInstallOnAppQuit = true; // also when GarysTV is exited by hand
   const changed = () => core.changed('update');
-  updater.on('update-available', (i) => { state.available = i.version; changed(); });
+  // A newer version found while an older one sat downloaded: the old installer is gone (the cache
+  // holds one) and the new one isn't there yet, so nothing is ready until it finishes. Installing
+  // then quit GarysTV with an empty installer and it never came back (parents' PC, 0.2.292, Dec 13).
+  updater.on('update-available', (i) => { if (i.version !== state.downloaded) state.ready = false; state.available = i.version; changed(); });
   updater.on('update-not-available', () => { state.available = null; changed(); });
   updater.on('download-progress', (p) => { state.progress = Math.round(p.percent); });
-  updater.on('update-downloaded', (i) => { Object.assign(state, { ready: true, available: i.version, progress: 100 }); core.note(`GarysTV ${i.version} is downloaded and ready to install.`); changed(); tryInstall(); });
+  updater.on('update-downloaded', (i) => { Object.assign(state, { ready: true, available: i.version, downloaded: i.version, progress: 100 }); core.note(`GarysTV ${i.version} is downloaded and ready to install.`); changed(); tryInstall(); });
   updater.on('error', (e) => { state.error = e.message.split('\n')[0]; changed(); });
 
   const check = () => updater.checkForUpdates()
@@ -28,7 +31,10 @@ function setupUpdates(app, core) {
     .catch((e) => { state.error = e.message.split('\n')[0]; changed(); });
 
   const quiet = () => isQuiet(core);
-  const install = () => { core.note(`Installing GarysTV ${state.available}; it starts again by itself.`); updater.quitAndInstall(true, true); };
+  const install = () => {
+    if (!state.ready || state.downloaded !== state.available) { state.ready = false; return; }
+    core.note(`Installing GarysTV ${state.available}; it starts again by itself.`); updater.quitAndInstall(true, true);
+  };
   let lastWindowCheck = 0;
   function tryInstall() {
     if (!due(core.settings)) return;
@@ -41,7 +47,7 @@ function setupUpdates(app, core) {
     status: () => ({ ...state, busy: !quiet(), plan: plan(core.settings) }),
     check,
     install: () => {
-      if (!state.ready) throw new Error('No update is ready yet.');
+      if (!state.ready || state.downloaded !== state.available) throw new Error('No update is ready yet.');
       if (core.active.size) throw new Error('A recording is in progress. The update installs when it ends.');
       install();
       return { installing: true };
