@@ -61,6 +61,7 @@ const DEFAULT_SETTINGS = {
   closeAction: 'ask', // closing the window: ask | tray | exit
   timeshiftMinutes: 30, // live TV pause/rewind buffer
   commercialSkip: 'auto', // auto | button | off
+  autoplayNext: false, // Movies & Shows: a show's next episode starts when one ends (ui/player.js)
   // When the recordings disk runs low (under recordingMinFreeGb): off = do nothing (record anyway),
   // overwrite = delete the oldest unsaved recordings (watched ones first) to make room,
   // stop = don't start new recordings until there's room. Saved recordings are never deleted.
