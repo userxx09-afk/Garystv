@@ -680,6 +680,9 @@ const SettingsView = {
   media(pane) {
     const from = App.state.settings.tmdbKeyFrom;
     pane.innerHTML = `
+      <div class="box"><h3>Watching shows</h3>
+        <div id="apRow" style="max-width:40rem;margin:.5rem 0"></div>
+        <div class="s">On: when an episode ends, the next one starts after a 10-second countdown (OK plays it now, Back stops). Saved on GarysTV, so every TV does the same.</div></div>
       <div class="box"><h3>Movie &amp; show info (TMDb)</h3>
         <div class="s">Movies and Shows can show a poster, rating and synopsis from The Movie Database. It needs a free TMDb key: make an account at themoviedb.org, then Settings &gt; API. Either the short "API Key" or the long "Read Access Token" works.</div>
         <div>${from === 'settings' ? '✅ A key is saved.' : from === 'secrets' ? "✅ Using the key from the server's secrets file." : from === 'linked' ? '✅ No key here, so a linked GarysTV (Other locations) looks titles up with its key.' : '⚠️ No key yet, so Movies and Shows only show what your IPTV provider lists.'}</div>
@@ -688,6 +691,11 @@ const SettingsView = {
         <div class="s" style="font-size:.85rem">This product uses the TMDb API but is not endorsed or certified by TMDb. Free for personal, non-commercial use.</div></div>
       <div class="box"><h3>Tapper IPTV sync</h3><div id="tapperSync" class="s">Loading...</div></div>`;
     this.tapperSync($('#tapperSync', pane));
+    const ap = optionRow('Autoplay the next episode', [{ value: false, label: 'Off' }, { value: true, label: 'On' }], App.state.settings.autoplayNext ? 1 : 0, async (on) => {
+      try { await api.put('/api/settings', { autoplayNext: on }); App.state.settings.autoplayNext = on; } catch (e) { toast(e.message); }
+    });
+    ap.dataset.key = 'st-autoplay';
+    $('#apRow', pane).append(ap);
     const input = $('#tmdbKey', pane);
     input._onFocus = () => input.focus();
     $('#tmdbSave', pane).onclick = async () => {

@@ -262,7 +262,8 @@ const Player = {
     this.mp = mpegts.createPlayer({ type: 'mpegts', isLive: true, url: `${serverBase()}/stream/${kind}/${encodeURIComponent(id)}?t=${Math.floor(offset)}&v=${VIEWER}` },
       { enableWorker: true, liveBufferLatencyChasing: false, lazyLoad: false, autoCleanupSourceBuffer: true });
     // The whole recording has arrived: once the picture reaches the end of it, it has finished.
-    if (kind === 'rec') this.mp.on(mpegts.Events.LOADING_COMPLETE, () => { if (session === this.session) this.watchEnd(session); });
+    // A show's episode: the end can start the next one (Settings > Autoplay the next episode).
+    if (kind === 'rec' || this.isEpisode()) this.mp.on(mpegts.Events.LOADING_COMPLETE, () => { if (session === this.session) this.watchEnd(session); });
     this.mp.on(mpegts.Events.ERROR, () => {
       if (session !== this.session) return;
       if (kind === 'vod' && this.reconnectVod()) return;
@@ -277,11 +278,50 @@ const Player = {
     const video = $('#video');
     let still = 0;
     const t = setInterval(() => {
-      if (session !== this.session || this.kind !== 'rec') return clearInterval(t);
+      if (session !== this.session || !['rec', 'vod'].includes(this.kind)) return clearInterval(t);
       const b = video.buffered, end = b.length ? b.end(b.length - 1) : 0;
       still = !video.paused && end && video.currentTime >= end - 0.6 ? still + 1 : 0;
-      if (video.ended || still >= 3) { clearInterval(t); this.finished(); }
+      if (!video.ended && still < 3) return;
+      clearInterval(t);
+      if (this.kind === 'rec') this.finished(); else this.episodeEnded();
     }, 500);
+  },
+
+  isEpisode() { return this.kind === 'vod' && /^e~/.test(String(this.id)) && !!(this.rec && this.rec.showId); },
+
+  // A show's episode played to its end. With Settings > Autoplay the next episode ticked, the
+  // next one (the show's Up next, after this one is marked watched) starts after a 10-second
+  // countdown; OK plays it now, Back stops. Off: nothing changes.
+  async episodeEnded() {
+    const r = this.rec, id = this.id, session = this.session;
+    if (!App.state.settings.autoplayNext || !this.isEpisode()) return;
+    const pos = this.position();
+    // The provider's stream stopped short (it does): not the end. The freeze watch picks it up again.
+    if (this.duration ? pos < Math.min(this.duration * 0.9, this.duration - 60) : pos < 600) return;
+    const len = Math.max(this.duration || 0, pos);
+    // Watched: the engine marks it and works out the show's Up next.
+    await api.put(`/api/vod/progress/${encodeURIComponent(id)}`, { position: len, duration: len, title: r.title, subtitle: r.subtitle, poster: r.poster, showId: r.showId }).catch(() => {});
+    const show = await api.get(`/api/vod/show/${encodeURIComponent(r.showId)}`).catch(() => null);
+    if (session !== this.session) return; // they moved on meanwhile
+    const ep = show && show.next && show.seasons.flatMap((x) => x.episodes).find((e) => e.id === show.next);
+    this.stop();
+    App.render();
+    if (!ep) { toast(show ? `That was the last episode of ${show.name || r.title} out so far.` : 'Could not find the next episode. The provider may be busy.', 6000); return; }
+    const label = `S${ep.season} E${ep.episode}${ep.title && !/^episode \d+$/i.test(ep.title) ? ` · ${ep.title}` : ''}`;
+    const item = { title: show.name || r.title, subtitle: label, duration: ep.duration, poster: show.poster || r.poster, showId: r.showId };
+    let left = 10;
+    const ask = Modal.menu('Up next', `<div class="s">${esc(label)}</div><div class="s">Starts in <b id="upNextIn">${left}</b> seconds</div>`,
+      [{ label: '▶ Play now', value: 'play', cls: 'primary' }, { label: '■ Stop', value: null }]);
+    const box = Modal.top();
+    const tick = setInterval(() => {
+      left -= 1;
+      const el = $('#upNextIn');
+      if (el) el.textContent = left;
+      if (left <= 0) { clearInterval(tick); if (Modal.stack.includes(box)) box.close('play'); }
+    }, 1000);
+    const v = await ask;
+    clearInterval(tick);
+    if (v === 'play') this.play('vod', ep.id, { item });
   },
 
   stopStream() {
