@@ -98,10 +98,17 @@ const Teams = {
       html: `<div>${soon ? '▶ Watch' : '● Record'} on <b>${esc(c.number)} ${esc(c.name)}</b><div class="s">${esc(c.why)}${c.program ? `: ${esc(c.program.title)}` : ''}</div></div>`,
     }));
     if (soon && g.channels.length) choices.push({ value: 'rec', label: '● Record it instead...' });
+    // Not started yet: the pregame may be on already, so the channel can be tuned now too.
+    if (!soon && g.channels.length) choices.push({ value: 'tune', label: g.channels.length === 1 ? `▶ Go to ${g.channels[0].number} ${g.channels[0].name} now (before the game)` : '▶ Go to the channel now (before the game)...' });
     choices.push({ value: null, label: 'Close' });
     const v = await Modal.menu(this.title(g), body, choices);
     if (v === null || v === undefined) return;
     if (v === 'rec') { const i = await Modal.menu('Record on which channel?', '', [...g.channels.map((c, j) => ({ value: j, label: `${c.number} ${c.name}` })), { value: null, label: 'Cancel' }]); if (i != null) await this.record(g, g.channels[i]); return; }
+    if (v === 'tune') {
+      const i = g.channels.length === 1 ? 0 : await Modal.menu('Go to which channel?', '', [...g.channels.map((c, j) => ({ value: j, label: `${c.number} ${c.name}` })), { value: null, label: 'Cancel' }]);
+      if (i != null) Player.play('live', g.channels[i].channelId, { here: true });
+      return;
+    }
     const c = g.channels[v];
     if (soon) Player.play('live', c.channelId, { here: true });
     else await this.record(g, c);
