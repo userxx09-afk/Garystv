@@ -206,22 +206,47 @@ function preFor(plan, input, opts = {}) {
 
 // Transcodes to H.264/AAC MPEG-TS that the built-in player can show. Over-the-air
 // TV is usually MPEG-2 (which browsers can't decode), so this is always needed.
-async function streamVideo(core, req, res, input, { live, seek = 0, key, vod = false }) {
+// healthId: a movie or show's id, so playback health can see whether the provider kept up (diagnostics.js).
+async function streamVideo(core, req, res, input, { live, seek = 0, key, vod = false, healthId = null }) {
   const ffmpeg = findFfmpeg(core.settings);
   if (!ffmpeg) return send(res, 501, { error: 'ffmpeg is not installed, so the built-in player is unavailable.' });
   const plan = await videoPlan(core, input, key);
   const pre = preFor(plan, input, { live, seek, growing: input.growing });
   // Converted movies and shows (often small HEVC files, ~2 Mbps): 4 Mbps is plenty, and lighter on the TV's Wi-Fi than 6.
   const video = vod && !plan.copy ? vodVideo(plan.video) : plan.video;
-  const args = ['-hide_banner', '-loglevel', 'error', ...decodeArgs(input, { live, seek, copy: plan.copy, silent: plan.silent, vod }), ...video,
+  const health = healthId && core.diag ? core.diag : null;
+  // -progress (on stderr, next to the errors): how much video ffmpeg has sent, so a stutter can be
+  // put down to the provider sending it slower than real time, or not (2026-12-17: movies and shows
+  // only ever said "cause unclear" because nothing watched their stream).
+  const args = ['-hide_banner', '-loglevel', 'error', ...(health ? ['-nostats', '-progress', 'pipe:2'] : []),
+    ...decodeArgs(input, { live, seek, copy: plan.copy, silent: plan.silent, vod }), ...video,
     ...(live ? ['-af', 'aresample=async=1'] : []), '-c:a', 'aac', '-ac', '2', '-b:a', '160k', '-f', 'mpegts', 'pipe:1']; // seamless audio, as in timeshift.js
   const proc = spawnPiped(ffmpeg, args, pre, { onHelperFailed: (e, how) => { if (ac4Tools.decoderTrouble(e, how) && ac4Tools.failed(key)) core.note(`AC-4 sound kept failing on ${input.title || key}, so it plays without sound: ${e}`); } });
-  let err = '';
-  proc.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
+  let err = '', partial = '';
+  if (health) health.vodStarted(healthId, video);
+  // The TV not taking video (paused, or its buffer full) holds ffmpeg back too: not the provider's doing.
+  const held = () => res.writableNeedDrain;
+  const holdTimer = health && setInterval(() => { if (held()) health.vodHeld(healthId); }, 2000);
+  proc.stderr.on('data', (d) => {
+    if (!health) { err = (err + d).slice(-2000); return; }
+    const lines = (partial + d).split('\n');
+    partial = lines.pop().slice(-2000);
+    for (const l of lines) {
+      const m = /^out_time_us=(\d+)/.exec(l);
+      if (m) { if (held()) health.vodHeld(healthId); else health.progress(healthId, +m[1]); } else if (!/^\w+=/.test(l)) err = (err + l + '\n').slice(-2000);
+    }
+  });
   res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Cache-Control': 'no-store' });
   proc.stdout.pipe(res);
-  proc.on('close', (code) => { if (code && err) core.note(`player: ${err.trim().split('\n').pop()}`); res.end(); });
-  req.on('close', () => proc.kill());
+  let left = false;
+  proc.on('close', (code) => {
+    clearInterval(holdTimer);
+    const last = (err + partial).trim().split('\n').pop();
+    if (code && last) core.note(`player: ${last}`);
+    if (health) { if (code && !left) health.bufferExited(healthId, last); health.bufferStopped(healthId); }
+    res.end();
+  });
+  req.on('close', () => { left = true; proc.kill(); });
 }
 
 // This PC's home-network addresses (what you'd type into the TV app). Skips VPNs, VMware and VirtualBox
@@ -764,7 +789,7 @@ function createServer(core) {
         const input = m[1] === 'vod' ? await vod.input(decodeURIComponent(m[2])) : playerInput(core, m[1], lease && lease.channel ? lease.channel.id : decodeURIComponent(m[2]));
         const key = input.url;
         if (input.url && /\.m3u8(\?|$)/i.test(input.url)) Object.assign(input, { url: await bestVariant(input.url), hls: true });
-        return streamVideo(core, req, res, input, { live: m[1] === 'live', vod: m[1] === 'vod', seek: +q.t || 0, key });
+        return streamVideo(core, req, res, input, { live: m[1] === 'live', vod: m[1] === 'vod', seek: +q.t || 0, key, healthId: m[1] === 'vod' ? decodeURIComponent(m[2]) : null });
       }
 
       // A video sent from a browser, as the request body (it can be gigabytes, so it isn't read into memory).

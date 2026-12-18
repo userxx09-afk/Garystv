@@ -90,3 +90,35 @@ test('waiting on the engine to answer is the computer, not the network', () => {
 test('older TV apps: one or two slow pieces are not enough to blame the Wi-Fi', () => {
   assert.notEqual(verdict(srv(), cli({ stalls: 1, stallMs: 1000, slowFrags: 2 })).cause, 'network');
 });
+
+test('movies and shows: the provider sending slower than real time is named (Scrubs on the Cube, 2026-12-17)', () => {
+  const r = verdict(srv({ behindSource: 2, windows: 6 }), cli({ stalls: 4, stallMs: 10000 }), 'PC', 'vod');
+  assert.equal(r.cause, 'source');
+  assert.match(r.headline, /provider/);
+});
+
+test('movies and shows: the provider kept up, so the TV side is named instead of "cause unclear"', () => {
+  const r = verdict(srv({ windows: 6 }), cli({ stalls: 4, stallMs: 10000 }), 'PC', 'vod');
+  assert.equal(r.cause, 'unclear');
+  assert.match(r.headline, /on the way to the TV/);
+  assert.match(verdict(srv(), cli({ stalls: 4, stallMs: 10000 }), 'PC', 'vod').headline, /cause unclear/); // nothing measured: still unclear
+});
+
+test('movie stream: progress counts, a held stream (TV paused) does not', () => {
+  const d = new Diagnostics({ store: { read: (k, def) => def, writeSoon: async () => {} }, note() {}, channels: [] });
+  clearInterval(d.timer);
+  const real = Date.now;
+  let now = 1e12;
+  Date.now = () => now;
+  try {
+    d.vodStarted('e~x~1', ['-c:v', 'copy']);
+    d.progress('e~x~1', 0);
+    now += 11000; d.progress('e~x~1', 3e6); // 3s of video in 11s: behind
+    now += 1000; d.vodHeld('e~x~1');
+    now += 11000; d.progress('e~x~1', 4e6); // after a hold: a fresh window, not measured yet
+    const ev = serverEvidence(d.channels.get('e~x~1'), 0, now);
+    assert.equal(ev.windows, 1);
+    assert.equal(ev.behindSource, 1);
+    assert.equal(d.overview().live.length, 0); // movies aren't listed as live channels
+  } finally { Date.now = real; }
+});

@@ -56,12 +56,14 @@ function serverEvidence(ch, from, to) {
 }
 
 // srv: serverEvidence(); cli: the TV's totals (player.js). -> { level: ok|minor|problem, cause, headline, detail, evidence[] }
-function verdict(srv, cli, host = 'the GarysTV computer') {
+// kind: vod for a movie or show, whose stream comes from the IPTV provider rather than a channel.
+function verdict(srv, cli, host = 'the GarysTV computer', kind = 'live') {
+  const from = kind === 'vod' ? 'provider' : 'channel';
   const evidence = [];
   const stalls = cli.stalls || 0;
   const dropRate = cli.frames > 300 ? (cli.dropped || 0) / cli.frames : 0;
   if (stalls) evidence.push(`${stalls} stutter${stalls > 1 ? 's' : ''} on the TV (${Math.round((cli.stallMs || 0) / 1000)}s frozen in all)`);
-  if (srv.sourceDrops) evidence.push(`the channel's stream dropped ${srv.sourceDrops}× and was reconnected${srv.reasons.length ? ` (${srv.reasons.join('; ')})` : ''}`);
+  if (srv.sourceDrops) evidence.push(`the ${from}'s stream dropped ${srv.sourceDrops}× and was reconnected${srv.reasons.length ? ` (${srv.reasons.join('; ')})` : ''}`);
   if (srv.internalDrops) evidence.push(`GarysTV's converter stopped ${srv.internalDrops}× by itself${srv.reasons.length ? ` (${srv.reasons.join('; ')})` : ''}`);
   if (srv.behindSource) evidence.push(`the stream arrived slower than real time for ${srv.behindSource * 10}s`);
   if (srv.behindServer) evidence.push(`${host} fell behind converting the video for ${srv.behindServer * 10}s (processor at ${Math.round(srv.cpuMax)}%)`);
@@ -102,11 +104,15 @@ function verdict(srv, cli, host = 'the GarysTV computer') {
   if (!points && !stalls) return { level: 'ok', cause: 'none', headline: 'Played smoothly', detail: '', evidence };
   const level = stalls >= 3 || (cli.stallMs || 0) > 10000 || points >= 6 ? 'problem' : 'minor';
   const say = {
-    source: ['Poor stream from the channel', 'The channel\'s own stream dropped out or came in slower than real time. Not a GarysTV problem: try again later, another channel, or another provider for it.'],
+    source: kind === 'vod'
+      ? ['Poor stream from the provider', 'The provider sent this slower than real time or dropped out. Not a GarysTV problem: try again later, or the same title from another provider.']
+      : ['Poor stream from the channel', 'The channel\'s own stream dropped out or came in slower than real time. Not a GarysTV problem: try again later, another channel, or another provider for it.'],
     server: [`${host} couldn't keep up`, `${host} was too busy to convert the video in real time. Close other programs there, or record fewer channels at once while watching.`],
     network: ['Slow network to this TV', `${upstream ? 'Video pieces' : `The stream and ${host} were fine, but video pieces`} downloaded slowly or failed on the way to the TV. Check the TV's Wi-Fi signal, move the router closer, or use a wired connection.`],
     player: ['Problem inside GarysTV or the TV', 'The TV had video ready and the stream was fine, but playback still stuttered. This points at GarysTV\'s player or the TV itself: worth reporting.'],
-    unclear: ['Stuttered, cause unclear', 'The TV ran out of video, but the stream, the computer and the network all looked fine. If it keeps happening, report it.'],
+    unclear: kind === 'vod' && srv.windows
+      ? ['Stuttered on the way to the TV', `The provider and ${host} kept up, but the TV ran out of video, so it got held up on the Wi-Fi or in the TV itself. Restarting the TV often helps.`]
+      : ['Stuttered, cause unclear', 'The TV ran out of video, but the stream, the computer and the network all looked fine. If it keeps happening, report it.'],
   }[cause];
   return { level, cause, headline: say[0], detail: say[1], evidence };
 }
@@ -179,6 +185,24 @@ class Diagnostics {
     ch.win = null;
   }
 
+  // ---- from a movie or show's stream (server.js streamVideo) ----
+  vodStarted(id, video) {
+    const ch = this.channel(id);
+    ch.vod = true;
+    const v = video.indexOf('-c:v');
+    ch.encoder = v >= 0 ? video[v + 1] : null;
+    ch.copy = ch.encoder === 'copy';
+    ch.running = true;
+    ch.win = null;
+    ch.lastProgress = Date.now();
+  }
+
+  // The TV isn't taking video just now (paused, or plenty waiting): this stretch says nothing about the provider.
+  vodHeld(id) {
+    const ch = this.channels.get(id);
+    if (ch) { ch.win = null; ch.lastProgress = Date.now(); }
+  }
+
   // The TV asked for a piece of the live buffer that isn't there (server.js answered 404).
   pieceMissing(channelId) {
     const ch = this.channels.get(channelId);
@@ -214,8 +238,8 @@ class Diagnostics {
   }
 
   judge(s) {
-    const srv = s.kind === 'live' ? serverEvidence(this.channels.get(s.channelId), s.started, s.last) : serverEvidence(null);
-    return { ...verdict(srv, s.cli, this.host), server: srv };
+    const srv = s.kind === 'live' || s.kind === 'vod' ? serverEvidence(this.channels.get(s.channelId), s.started, s.last) : serverEvidence(null);
+    return { ...verdict(srv, s.cli, this.host, s.kind), server: srv };
   }
 
   finish(sid) {
@@ -237,7 +261,7 @@ class Diagnostics {
     const t = Date.now();
     const live = [];
     for (const [id, ch] of this.channels) {
-      if (!ch.running) continue;
+      if (!ch.running || ch.vod) continue;
       const recent = ch.windows.filter((w) => t - w.t < 60000);
       const ratio = recent.length ? recent.reduce((a, w) => a + w.ratio, 0) / recent.length : null;
       const c = this.core.channels.find((x) => x.id === id);
