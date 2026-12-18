@@ -364,6 +364,8 @@ const App = {
     else if (p.end > now) choices.push({ html: '<span class="dot"></span> Record this show', value: 'once', cls: airing ? '' : 'primary' });
     if (p.end > now && (!job || job.status === 'skipped')) choices.push({ html: '<span class="dot"></span> Record, start early / end late...', value: 'oncePad' });
     if (job && (job.status === 'scheduled' || job.status === 'recording')) choices.push({ label: '⏩  End later...', value: 'later' });
+    // Still to come: tune the channel now anyway (the pregame, or to be there when it starts).
+    if (p.start > now) choices.push({ label: `▶  Go to this channel now (starts ${fmt.time(p.start)})`, value: 'watch' });
     // Over, but the provider still has it: download it (a show still to come is recorded instead).
     const archived = this.archiveId(row, p);
     if (archived) {
