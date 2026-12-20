@@ -123,8 +123,9 @@ class Vod {
       watched: Object.keys(w.eps || {}), next: nextEpisode(seasons, w) };
   }
 
-  // -> { url, title } for the player.
-  async input(id) {
+  // -> { url, title } for the player. via: another login to the same provider to play it with (its
+  // lease from tuners.acquireSource, when the item's own login is busy or was refused).
+  async input(id, via = null) {
     const [kind, srcId, itemId, ext] = String(id).split('~');
     // Start over: c~<source>~<channel key>~<show start ms>-<show end ms>, from the provider's archive.
     if (kind === 'c') {
@@ -135,7 +136,7 @@ class Vod {
       return { url: xtream.catchupUrl(ch.catchupUrl, ch.catchupOffset, start, minutes), title: ch.name };
     }
     if (!['m', 'e'].includes(kind) || !/^\d+$/.test(itemId) || !/^[a-z0-9]{1,5}$/i.test(ext)) throw new Error('Not found');
-    const src = this.provider(srcId);
+    const src = this.provider(via || srcId);
     const base = await this.base(src);
     const { username, password } = src.config;
     return { url: `${base}/${kind === 'm' ? 'movie' : 'series'}/${enc(username)}/${enc(password)}/${itemId}.${ext}`, title: '' };

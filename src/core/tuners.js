@@ -6,6 +6,18 @@
 const crypto = require('crypto');
 
 const REMOTE_FRESH_MS = 90000; // a linked server reports every 30s; older than this, it's gone
+// A login the provider just refused (most often: it's busy on another app or device, which GarysTV
+// can't see) is tried last for this long, so the same channel or movie on another login goes first.
+const REFUSED_MS = 5 * 60000;
+
+// Whether an error from the provider means it turned the login away (busy elsewhere, too many
+// connections, blocked) rather than "no such channel" or a network hiccup. ffmpeg says
+// "Server returned 400 Bad Request"; a plain HTTP answer is its status code.
+function refusedError(e) {
+  if (typeof e === 'number') return (e >= 400 && e < 500 && ![404, 410, 416].includes(e)) || e === 509;
+  const m = /Server returned (\d{3})|HTTP error (\d{3})|\b(4\d\d) (?:Bad Request|Unauthorized|Forbidden|Too Many)/i.exec(String(e || ''));
+  return !!m && refusedError(+(m[1] || m[2] || m[3]));
+}
 
 // How many streams a source allows at once. Free internet channels have no limit, and neither
 // does a playlist that doesn't say.
@@ -23,6 +35,13 @@ function planKey(src) {
   return crypto.createHash('sha1').update(`${src.type}|${where}|${c.username || ''}`).digest('hex').slice(0, 16);
 }
 
+// Where a plan's provider is (its server addresses), for finding other logins to the same provider.
+function planWhere(src) {
+  const c = (src && src.config) || {};
+  return String(c.servers || c.url || c.host || '').split(/\s+/).filter(Boolean)
+    .map((u) => u.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').toLowerCase()).sort().join(' ');
+}
+
 const normName = (s) => String(s || '').toLowerCase().replace(/\b(hd|fhd|uhd|4k|sd|us|usa)\b|[^a-z0-9]/g, '');
 
 class Tuners {
@@ -30,6 +49,7 @@ class Tuners {
     this.core = core;
     this.uses = new Map(); // lease id -> { id, sourceId, channelId, kind: 'live'|'rec', what, since, onBump }
     this.remote = new Map(); // peer id -> { at, name, uses: [{ plan, kind, what }] }
+    this.refused = new Map(); // source id -> until when its login is tried last (the provider turned it away)
     this.n = 0;
   }
 
@@ -48,6 +68,46 @@ class Tuners {
   }
 
   free(src) { return capacity(src) - this.using(src).length; }
+
+  // The provider turned this plan's login away: try the other logins first for a few minutes.
+  refuse(sourceId, why = '') {
+    const src = this.source(sourceId);
+    if (!src || src.type === 'free' || src.type === 'hdhomerun' || src.type === 'demo') return;
+    const was = this.isRefused(src);
+    this.refused.set(sourceId, Date.now() + REFUSED_MS);
+    if (!was) this.core.note(`${src.name}: the provider refused this login${why ? ` (${why})` : ''}, probably in use somewhere else; other logins go first for ${REFUSED_MS / 60000} minutes`);
+    this.core.emit('tuners');
+  }
+
+  isRefused(src) {
+    const until = src && this.refused.get(src.id);
+    if (until && until <= Date.now()) this.refused.delete(src.id);
+    return !!until && until > Date.now();
+  }
+
+  // Plans to try for a stream, best first: room, and not just refused by the provider. A refused
+  // plan with room comes after the others (it may have been a moment's trouble), never dropped.
+  bestOf(list, srcOf = (c) => this.source(c.sourceId)) {
+    const ok = list.filter((c) => this.free(srcOf(c)) > 0);
+    return [...ok.filter((c) => !this.isRefused(srcOf(c))), ...ok.filter((c) => this.isRefused(srcOf(c)))];
+  }
+
+  // The same channel on the other plans, for a login the provider refused. skip: channel ids already tried.
+  otherLogin(channelId, fromSourceId, skip = []) {
+    let list;
+    try { list = this.choices(channelId); } catch (_) { return null; }
+    const seen = new Set(skip);
+    return this.bestOf(list.filter((c) => !seen.has(c.id) && c.sourceId !== fromSourceId))[0] || null;
+  }
+
+  // Other logins to the same IPTV provider (same server addresses): they have the same movies and shows.
+  siblings(sourceId) {
+    const src = this.source(sourceId);
+    if (!src || src.type !== 'xtream') return [];
+    const where = planWhere(src);
+    return this.core.sources.filter((s) => s.id !== src.id && s.enabled && s.type === 'xtream' && where && planWhere(s) === where
+      && String((s.config || {}).username || '') !== String((src.config || {}).username || ''));
+  }
 
   // The channel, then the same channel on the other plans (enabled ones only).
   // (The scheduler asks this for every upcoming recording, hundreds with a few series timers, so
@@ -102,7 +162,7 @@ class Tuners {
   // on another plan). kind 'rec' may take a plan from someone watching here (they get a message).
   acquire(channelId, kind, what = '', onBump = null) {
     const list = this.choices(channelId);
-    let pick = list.find((c) => this.free(this.source(c.sourceId)) > 0);
+    let pick = this.bestOf(list)[0];
     if (!pick && kind === 'rec') {
       for (const c of list) {
         const watching = [...this.uses.values()].find((u) => u.kind !== 'rec' && u.sourceId === c.sourceId);
@@ -132,9 +192,15 @@ class Tuners {
 
   // A movie or episode: only its own plan has it. Jumping ahead opens a new stream before the old
   // one closes, so a movie already playing on the plan gives way to the new one.
-  acquireSource(sourceId, what = '', onBump = null) {
-    const src = this.source(sourceId);
+  // Another login to the same provider stands in when this one is busy or was just refused (it has
+  // the same movies): the lease's sourceId says which login to play it with.
+  // (Start over plays from the channel's own login, so it passes alt: false.)
+  acquireSource(sourceId, what = '', onBump = null, { alt: others = true } = {}) {
+    let src = this.source(sourceId);
     if (!src) throw new Error('Not found');
+    const alt = others ? this.bestOf([src, ...this.siblings(sourceId)], (s) => s)[0] : null;
+    if (alt && (this.free(src) <= 0 || this.isRefused(src))) src = alt;
+    sourceId = src.id;
     if (this.free(src) <= 0) {
       const movie = [...this.uses.values()].find((u) => u.kind === 'vod' && u.sourceId === sourceId)
         || [...this.uses.values()].find((u) => u.kind === 'dl' && u.sourceId === sourceId); // a download waits for the movie
@@ -144,7 +210,7 @@ class Tuners {
     const id = `t${++this.n}`;
     this.uses.set(id, { id, sourceId, channelId: null, kind: 'vod', what, since: Date.now(), onBump });
     this.core.emit('tuners');
-    return { id };
+    return { id, sourceId };
   }
 
   // A download (importer.js): only when a stream is free on its plan; it never takes one from anybody.
@@ -178,7 +244,7 @@ class Tuners {
   // Each limited plan and what's using it, for Settings > Status.
   overview() {
     return this.core.sources.filter((s) => s.enabled && capacity(s) !== Infinity).map((s) => ({
-      name: s.name, capacity: capacity(s),
+      name: s.name, capacity: capacity(s), refused: this.isRefused(s),
       using: this.using(s).map((u) => `${useWord(u, true)} ${u.what || (u.kind === 'vod' ? 'a movie' : 'a channel')}${u.where ? ` (at ${u.where})` : ''}`),
     }));
   }
@@ -197,4 +263,4 @@ function useWord(u, cap) {
   return cap ? w[0].toUpperCase() + w.slice(1) : w;
 }
 
-module.exports = { Tuners, capacity, planKey };
+module.exports = { Tuners, capacity, planKey, refusedError };

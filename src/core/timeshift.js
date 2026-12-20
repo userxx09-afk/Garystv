@@ -29,9 +29,10 @@ class Timeshift {
   // claim(channelId, onBump): a plan for the stream (tuners.js; throws when none is free); unclaim(lease)
   // health: playback health (diagnostics.js), told how well each channel's stream keeps up
   // backup(channelId, skip): a feed showing the same thing as channelId now, or null; switched(channelId, from, to, cause): told when it's used
+  // refused(session, ffmpegError): whether the provider turned the login away (tuners.js marks it); otherLogin(channelId, fromSourceId, skip): the same channel on another plan
   // silent(channelId): the channel plays without sound (input() marked its args .silent) and there's no backup with sound
-  constructor({ ffmpeg, input, dir, minutes, note = () => {}, claim = () => null, unclaim = () => {}, health = null, backup = () => null, switched = () => {}, silent = () => {} }) {
-    Object.assign(this, { ffmpeg, input, dir, minutes, note, claim, unclaim, health, backup, switched, silent });
+  constructor({ ffmpeg, input, dir, minutes, note = () => {}, claim = () => null, unclaim = () => {}, health = null, backup = () => null, switched = () => {}, silent = () => {}, refused = () => false, otherLogin = () => null }) {
+    Object.assign(this, { ffmpeg, input, dir, minutes, note, claim, unclaim, health, backup, switched, silent, refused, otherLogin });
     this.sessions = new Map();
     this.timer = setInterval(() => this.reap(), GRACE_MS);
     try { fs.rmSync(this.dir(), { recursive: true, force: true }); } catch (_) { /* leftovers from a crash */ }
@@ -142,6 +143,9 @@ class Timeshift {
       if (s.stopped) return;
       if (s.proc !== proc) return; // replaced by a backup feed (switchFeed)
       if (this.health) this.health.bufferExited(s.channelId, err.trim().split('\n').pop());
+      // The provider turned the login away (most often busy on another app or device): straight to
+      // the same channel on another login, rather than asking the busy one again and again.
+      if (this.refused(s, err) && this.switchLogin(s, err)) return;
       // Dropped again and again: carry on from a backup feed, if one is showing the same thing.
       const now = Date.now();
       s.drops = [...s.drops.filter((t) => now - t < DROPS_MS), now];
@@ -171,10 +175,20 @@ class Timeshift {
   // Moves a buffer to a backup feed of its channel (same show, per the guide). -> whether it did.
   // The viewer keeps watching "their" channel: the buffer carries on with a break in between.
   // cause: 'picture' (the feed failed) or 'sound' (it has no sound we can play), for the TV's message.
-  switchFeed(s, why, cause = 'picture') {
+  // The login was refused: the same channel on another login, if a plan has it. -> whether it moved.
+  switchLogin(s, err) {
+    if (s.stopped) return false;
+    const from = s.lease && s.lease.channel ? s.lease.channel : null;
+    const pick = from && this.otherLogin(s.channelId, from.sourceId, [...s.tried]);
+    if (!pick) return false;
+    const code = (/(?:Server returned|HTTP error) (\d{3}[^\n]*)/i.exec(err) || [])[1];
+    return this.switchFeed(s, `login refused${code ? ` (${code.trim()})` : ''}`, 'login', pick);
+  }
+
+  switchFeed(s, why, cause = 'picture', chosen = null) {
     if (s.stopped) return false;
     const from = s.lease && s.lease.channel ? s.lease.channel.id : s.channelId;
-    const pick = this.backup(s.channelId, [...s.tried, from]);
+    const pick = chosen || this.backup(s.channelId, [...s.tried, from]);
     if (!pick) return false;
     s.tried.add(pick.id);
     // A one-stream plan: let go of the failing feed before asking for the backup.
@@ -189,7 +203,7 @@ class Timeshift {
     s.lease = lease || { channel: pick };
     s.feed = pick.id;
     s.drops = []; s.fails = 0;
-    this.note(`live buffer: ${from} ${why}; switched to backup ${pick.id}`);
+    this.note(`live buffer: ${from} ${why}; switched to ${cause === 'login' ? 'the same channel on another login' : 'backup'} ${pick.id}`);
     this.switched(s.channelId, from, pick.id, cause);
     const proc = s.proc;
     s.proc = null; // its close event is ignored

@@ -12,6 +12,7 @@ const { findBackup } = require('./backup-feed');
 const ac4Tools = require('./ac4');
 const { spawnPiped } = ac4Tools;
 const { Timeshift } = require('./timeshift');
+const { refusedError } = require('./tuners');
 const { Captions } = require('./captions');
 const { Diagnostics } = require('./diagnostics');
 const { Sports } = require('./sports');
@@ -206,7 +207,7 @@ function preFor(plan, input, opts = {}) {
 
 // Transcodes to H.264/AAC MPEG-TS that the built-in player can show. Over-the-air
 // TV is usually MPEG-2 (which browsers can't decode), so this is always needed.
-async function streamVideo(core, req, res, input, { live, seek = 0, key, vod = false }) {
+async function streamVideo(core, req, res, input, { live, seek = 0, key, vod = false, onError = () => {} }) {
   const ffmpeg = findFfmpeg(core.settings);
   if (!ffmpeg) return send(res, 501, { error: 'ffmpeg is not installed, so the built-in player is unavailable.' });
   const plan = await videoPlan(core, input, key);
@@ -220,7 +221,7 @@ async function streamVideo(core, req, res, input, { live, seek = 0, key, vod = f
   proc.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
   res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Cache-Control': 'no-store' });
   proc.stdout.pipe(res);
-  proc.on('close', (code) => { if (code && err) core.note(`player: ${err.trim().split('\n').pop()}`); res.end(); });
+  proc.on('close', (code) => { if (code && err) { core.note(`player: ${err.trim().split('\n').pop()}`); onError(err); } res.end(); });
   req.on('close', () => proc.kill());
 }
 
@@ -277,13 +278,15 @@ function playerInput(core, kind, id) {
 // the file itself (VLC can skip around in it); a channel or movie is passed through from the
 // provider, so its address (with the IPTV login in it) stays on this machine. HLS streams are
 // lists of pieces at other addresses, so VLC is sent to the real one instead.
-function relay(req, res, url, hops = 0) {
+// onStatus(code): the provider's answer, when it isn't a redirect (a refused login is set aside).
+function relay(req, res, url, hops = 0, onStatus = () => {}) {
   const lib = url.startsWith('https:') ? require('https') : http;
   const up = lib.get(url, { headers: { 'User-Agent': 'VLC/3.0' } }, (r) => {
     if (r.statusCode >= 300 && r.statusCode < 400 && r.headers.location && hops < 5) {
       r.resume();
-      return relay(req, res, new URL(r.headers.location, url).href, hops + 1);
+      return relay(req, res, new URL(r.headers.location, url).href, hops + 1, onStatus);
     }
+    onStatus(r.statusCode);
     res.writeHead(r.statusCode, { 'Content-Type': r.headers['content-type'] || 'video/mp2t', 'Cache-Control': 'no-store' });
     r.pipe(res);
   });
@@ -351,6 +354,15 @@ function createServer(core) {
       broadcast({ what: 'feed', channelId, from: name(from), to: name(to), cause }); // the TV says so (app.js)
     },
     silent: (channelId) => broadcast({ what: 'nosound', channelId }),
+    // The provider turned the login away (busy on another app or device, which GarysTV can't see):
+    // that login goes last for a few minutes, and the same channel on another login is tried.
+    refused: (s, err) => {
+      const ch = s.lease && s.lease.channel;
+      if (!ch || !refusedError(err)) return false;
+      core.tuners.refuse(ch.sourceId, (/(?:Server returned|HTTP error) (\d{3}[^\n]*)/i.exec(err) || [])[1] || '');
+      return true;
+    },
+    otherLogin: (channelId, fromSourceId, skip) => core.tuners.otherLogin(channelId, fromSourceId, skip),
     input: async (channelId, s) => {
       if (!findFfmpeg(core.settings)) throw new Error('ffmpeg is not installed, so the built-in player is unavailable.');
       const input = playerInput(core, 'live', s && s.lease ? s.lease.channel.id : channelId);
@@ -752,19 +764,21 @@ function createServer(core) {
       const d = /^\/direct\/(live|rec|vod)\/([^/]+)$/.exec(url.pathname);
       if (d) {
         const lease = leaseFor(core, req, d[1], decodeURIComponent(d[2]));
-        const input = d[1] === 'vod' ? await vod.input(decodeURIComponent(d[2])) : playerInput(core, d[1], lease && lease.channel ? lease.channel.id : decodeURIComponent(d[2]));
+        const input = d[1] === 'vod' ? await vod.input(decodeURIComponent(d[2]), lease && lease.sourceId) : playerInput(core, d[1], lease && lease.channel ? lease.channel.id : decodeURIComponent(d[2]));
         if (!input.url) return send(res, 404, { error: 'Practice channels have no real video.' });
         if (d[1] === 'rec') return sendFile(req, res, input.url);
         if (/\.m3u8(\?|$)/i.test(input.url)) { res.writeHead(302, { Location: input.url }); return res.end(); }
-        return relay(req, res, input.url);
+        return relay(req, res, input.url, 0, (code) => { if (lease && refusedError(code)) core.tuners.refuse(lease.sourceId || (lease.channel && lease.channel.sourceId), `HTTP ${code}`); });
       }
       const m = /^\/stream\/(live|rec|vod)\/([^/]+)$/.exec(url.pathname);
       if (m) {
         const lease = leaseFor(core, req, m[1], decodeURIComponent(m[2]));
-        const input = m[1] === 'vod' ? await vod.input(decodeURIComponent(m[2])) : playerInput(core, m[1], lease && lease.channel ? lease.channel.id : decodeURIComponent(m[2]));
+        const input = m[1] === 'vod' ? await vod.input(decodeURIComponent(m[2]), lease && lease.sourceId) : playerInput(core, m[1], lease && lease.channel ? lease.channel.id : decodeURIComponent(m[2]));
         const key = input.url;
         if (input.url && /\.m3u8(\?|$)/i.test(input.url)) Object.assign(input, { url: await bestVariant(input.url), hls: true });
-        return streamVideo(core, req, res, input, { live: m[1] === 'live', vod: m[1] === 'vod', seek: +q.t || 0, key });
+        // A refused login is set aside, so the TV's retry (or the next try) uses another login.
+        const onError = (err) => { if (lease && refusedError(err)) core.tuners.refuse(lease.sourceId || (lease.channel && lease.channel.sourceId), (/(?:Server returned|HTTP error) (\d{3}[^\n]*)/i.exec(err) || [])[1] || ''); };
+        return streamVideo(core, req, res, input, { live: m[1] === 'live', vod: m[1] === 'vod', seek: +q.t || 0, key, onError });
       }
 
       // A video sent from a browser, as the request body (it can be gigabytes, so it isn't read into memory).
@@ -802,13 +816,14 @@ function leaseFor(core, req, kind, id) {
   if (kind === 'vod') {
     const srcId = String(id).split('~')[1];
     const what = String(id).startsWith('c~') ? 'Start over' : 'a movie';
+    const opts = { alt: !String(id).startsWith('c~') }; // Start over plays from the channel's own login
     try {
-      lease = core.tuners.acquireSource(srcId, what, () => req.destroy());
+      lease = core.tuners.acquireSource(srcId, what, () => req.destroy(), opts);
     } catch (e) {
       // The plan is busy with the live buffer this TV just left (Start over from live): let it go.
       const viewer = new URL(req.url, 'http://x').searchParams.get('v');
       if (e.status !== 409 || !core.timeshift || !(core.timeshift.leave(viewer) || core.timeshift.stopIdle())) throw e;
-      lease = core.tuners.acquireSource(srcId, what, () => req.destroy());
+      lease = core.tuners.acquireSource(srcId, what, () => req.destroy(), opts);
     }
   } else if (kind === 'live') {
     const ch = core.channels.find((c) => c.id === id);
