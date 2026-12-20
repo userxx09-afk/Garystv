@@ -618,7 +618,9 @@ function onEvent(e) {
   // The engine moved a failing channel to a backup feed showing the same thing (core/backup-feed.js).
   if (what === 'feed') {
     if (Player.kind === 'live' && Player.id === msg.channelId) {
-      toast(msg.cause === 'sound' ? `This antenna channel's sound (ATSC 3.0) can't play yet, so playing ${msg.to} instead (same show)` : `Picture trouble, so switched to a backup: ${msg.to} (same show)`, 7000);
+      toast(msg.cause === 'sound' ? `This antenna channel's sound (ATSC 3.0) can't play yet, so playing ${msg.to} instead (same show)`
+        : msg.cause === 'login' ? `That IPTV login is in use somewhere else, so playing it on another login: ${msg.to}`
+        : `Picture trouble, so switched to a backup: ${msg.to} (same show)`, 7000);
     }
     return;
   }
