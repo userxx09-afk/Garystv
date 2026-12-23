@@ -2,12 +2,15 @@
 // on-demand library). Nothing is stored except where you stopped watching:
 // the catalog is read from the provider when a screen asks and kept for a while.
 //
-// Ids handed to the screens carry what's needed to play the item later:
+// Ids handed to the screens carry what's needed to play the item later. <sourceId> is the first
+// login to that service here, whichever login listed the item (services.js), so a favorite or a
+// place to resume is the same one on every login:
 //   movie   m~<sourceId>~<streamId>~<container>
 //   episode e~<sourceId>~<episodeId>~<container>
 //   show    s~<sourceId>~<seriesId>
 //   category <sourceId>~<categoryId>
 const xtream = require('./sources/xtream');
+const { Services } = require('./services');
 
 const KEEP_MS = 6 * 3600000;
 const ADULT = /adult|xxx|porn|18\s*\+/i;
@@ -19,11 +22,14 @@ class Vod {
   constructor(core) {
     this.core = core;
     this.cache = new Map(); // key -> { at, value: Promise }
+    this.services = core.services || new Services(core);
+    this.unify();
   }
 
   providers() { return this.core.sources.filter((s) => s.type === 'xtream' && s.enabled); }
+  // The login to ask for what's under this id: that one, or another to the same service if it's off or removed.
   provider(id) {
-    const src = this.providers().find((s) => s.id === id);
+    const src = this.services.on(id).find((s) => s.type === 'xtream');
     if (!src) throw new Error('That IPTV provider is no longer set up.');
     return src;
   }
@@ -62,7 +68,7 @@ class Vod {
     const [srcId, catId] = String(categoryId).split('~');
     const src = this.provider(srcId);
     const list = await this.cached(`${kind}:${categoryId}`, () => this.call(src, listAction(kind), { category_id: catId }));
-    return toItems(kind, src, list).sort((a, b) => b.added - a.added);
+    return this.toItems(kind, src, list).sort((a, b) => b.added - a.added);
   }
 
   // Titles anywhere in the library with a word starting with each word typed, best match first.
@@ -74,13 +80,17 @@ class Vod {
     const load = async (src) => {
       const [cats, list] = await Promise.all([this.call(src, catAction), this.call(src, listAction(kind))]);
       const adult = new Set((Array.isArray(cats) ? cats : []).filter((c) => ADULT.test(c.category_name || '')).map((c) => String(c.category_id)));
-      return toItems(kind, src, (Array.isArray(list) ? list : []).filter((v) => !adult.has(String(v.category_id)) && !ADULT_NAME.test(v.name || '')))
+      return this.toItems(kind, src, (Array.isArray(list) ? list : []).filter((v) => !adult.has(String(v.category_id)) && !ADULT_NAME.test(v.name || '')))
         .map((v) => ({ v, words: ` ${wordsOf(v.name).join(' ')}` }));
     };
     const lists = await Promise.all(this.providers().map((src) => this.cached(`${kind}:all:${src.id}`, () => load(src))
       .catch((e) => { this.core.note(`${src.name}: ${kind}: ${e.message}`); return []; })));
-    return lists.flat();
+    // Two logins to one service list the same titles: once each.
+    const seen = new Set();
+    return lists.flat().filter((x) => !seen.has(x.v.id) && seen.add(x.v.id));
   }
+
+  toItems(kind, src, list) { return toItems(kind, this.services.home(src.id), list); }
 
   async search(kind, q) {
     const want = wordsOf(q).join(' ');
@@ -95,6 +105,7 @@ class Vod {
 
   // A movie's details (plot, length...) for its info screen.
   async movie(id) {
+    id = this.services.item(id);
     const [, srcId, streamId] = String(id).split('~');
     const src = this.provider(srcId);
     const r = await this.cached(`movie:${id}`, () => this.call(src, 'get_vod_info', { vod_id: streamId }));
@@ -105,6 +116,7 @@ class Vod {
 
   // A show's seasons and episodes.
   async show(id) {
+    id = this.services.item(id);
     const [, srcId, seriesId] = String(id).split('~');
     const src = this.provider(srcId);
     const r = await this.cached(`show:${id}`, () => this.call(src, 'get_series_info', { series_id: seriesId }));
@@ -113,7 +125,7 @@ class Vod {
     const seasons = Object.keys(eps).sort((a, b) => +a - +b).map((n) => ({
       season: +n,
       episodes: (eps[n] || []).map((e) => ({
-        id: `e~${src.id}~${e.id}~${e.container_extension || 'mp4'}`,
+        id: `e~${srcId}~${e.id}~${e.container_extension || 'mp4'}`,
         season: +n, episode: +e.episode_num || 0, title: clean(e.title),
         plot: (e.info && e.info.plot) || '', duration: (e.info && +e.info.duration_secs) || 0, poster: (e.info && e.info.movie_image) || '',
       })).sort((a, b) => a.episode - b.episode),
@@ -146,6 +158,8 @@ class Vod {
   // episode is remembered as watched, and its next episode goes on "Continue watching" as Up next.
   get progress() { return this.core.store.read('vodprogress', {}); }
   async saveProgress(id, { position, duration, title, subtitle, poster, showId, remove }) {
+    id = this.services.item(id); // a screen may still have it by another login's name
+    if (showId) showId = this.services.item(showId);
     const all = { ...this.progress };
     const done = duration > 0 && position / duration > 0.92;
     const had = all[id];
@@ -184,7 +198,43 @@ class Vod {
     const info = (r && r.info) || {}, data = (r && r.movie_data) || {};
     if (!data.stream_id && !data.name && !info.name) throw new Error('Not found');
     const ext = /^[a-z0-9]{1,5}$/i.test(data.container_extension || '') ? data.container_extension : 'mp4';
-    return { id: `m~${src.id}~${streamId}~${ext}`, name: clean(data.name || info.name), poster: info.movie_image || info.cover_big || '', duration: +info.duration_secs || 0 };
+    return { id: `m~${this.services.home(src.id)}~${streamId}~${ext}`, name: clean(data.name || info.name), poster: info.movie_image || info.cover_big || '', duration: +info.duration_secs || 0 };
+  }
+
+  // Everything saved, under the name its service has now (services.js): at the start, and when the
+  // logins change. Saved on two logins, it becomes one: the newest place, every episode watched.
+  unify() {
+    const { sources, homes, group } = this.services.map();
+    const names = JSON.stringify([[...group], [...homes], sources.filter((s) => s.enabled).map((s) => s.id)]);
+    if (this.unified === names) return; // the same logins as last time
+    this.unified = names;
+    this.cache.clear(); // what's kept has the names from before
+    const item = (id) => this.services.item(id);
+    const merge = (pairs, join) => {
+      const out = {};
+      for (const [k, v] of pairs) { const id = item(k); out[id] = out[id] === undefined ? v : join(out[id], v); }
+      return out;
+    };
+    const each = Object.entries;
+    const newest = (a, b) => ((b.at || 0) > (a.at || 0) ? b : a);
+    const latest = (a, b) => Math.max(a, b);
+    const was = { progress: this.progress, favorites: this.favorites, watched: this.watched, gone: this.gone, finished: this.finishedAt };
+    const watched = merge(each(was.watched).map(([sid, w]) => [sid, { ...w, ...(w.last ? { last: item(w.last) } : {}) }]),
+      (a, b) => ({ ...newest(a, b), eps: merge([...each(a.eps || {}), ...each(b.eps || {})], latest) }));
+    for (const [sid, w] of each(watched)) watched[sid] = { ...w, eps: merge(each(w.eps || {}), latest) };
+    const progress = oneUpNext(merge(each(was.progress).map(([id, p]) => [id, p.showId ? { ...p, showId: item(p.showId) } : p]), newest), watched);
+    const favorites = merge(each(was.favorites), newest);
+    const finished = merge(each(was.finished), latest);
+    const gone = merge(each(was.gone), latest);
+    // Taken off on one login but there on another: it stays (and isn't taken off again by sharing).
+    const eps = Object.assign({}, ...Object.values(watched).map((w) => w.eps));
+    const there = { p: progress, f: favorites, w: eps };
+    for (const k of Object.keys(gone)) if ((there[k[0]] || {})[k.slice(2)] !== undefined) delete gone[k];
+    const now = { progress, favorites, watched, gone, finished };
+    const files = { progress: 'vodprogress', favorites: 'vodfavs', watched: 'vodwatched', gone: 'vodgone', finished: 'vodfinished' };
+    let n = 0;
+    for (const [k, file] of Object.entries(files)) if (JSON.stringify(now[k]) !== JSON.stringify(was[k])) { this.core.store.write(file, now[k]); n++; }
+    if (n) this.told();
   }
 
   // Something here changed: a linked GarysTV that shares hears of it (sharing.js).
@@ -210,6 +260,7 @@ class Vod {
   get watched() { return this.core.store.read('vodwatched', {}); }
   setWatched(epId, showId, on) {
     if (!/^e~/.test(String(epId)) || !/^s~/.test(String(showId))) throw new Error('Only an episode of a show can be marked watched.');
+    epId = this.services.item(epId); showId = this.services.item(showId);
     const all = { ...this.watched };
     const w = { eps: {}, ...(all[showId] || {}) };
     w.eps = { ...w.eps };
@@ -225,6 +276,7 @@ class Vod {
   }
   // Mark from the episode list (watched on another device, or by mistake), then refresh Up next.
   async markWatched(epId, showId, on) {
+    epId = this.services.item(epId); showId = this.services.item(showId);
     const r = this.setWatched(epId, showId, on);
     const all = { ...this.progress };
     if (on && all[epId]) { delete all[epId]; this.writeProgress(all); }
@@ -286,6 +338,7 @@ class Vod {
   get favorites() { return this.core.store.read('vodfavs', {}); }
   setFavorite(id, on, item = {}) {
     if (!/^[ms]~[^~]+~\d+/.test(String(id))) throw new Error('Only a movie or a show can be a favorite.');
+    id = this.services.item(id);
     const all = { ...this.favorites };
     if (on) all[id] = { name: String(item.name || ''), poster: String(item.poster || ''), year: String(item.year || ''), rating: item.rating || null, at: Math.max(Date.now(), ...Object.values(all).map((f) => f.at + 1)) }; // newest first, even within a millisecond
     else { delete all[id]; this.forget([`f|${id}`]); }
@@ -310,11 +363,25 @@ function nextEpisode(seasons, w) {
   return (after || {}).id || null;
 }
 
+// One Up next per show (the newest), and none for an episode already watched.
+function oneUpNext(progress, watched) {
+  const out = { ...progress }, upNext = new Map();
+  for (const [id, v] of Object.entries(progress)) {
+    if (!v.next) continue;
+    const w = watched[v.showId];
+    if (w && w.eps && w.eps[id]) { delete out[id]; continue; }
+    const had = upNext.get(v.showId);
+    if (had && out[had].at >= v.at) delete out[id];
+    else { if (had) delete out[had]; upNext.set(v.showId, id); }
+  }
+  return out;
+}
+
 const listAction = (kind) => (kind === 'shows' ? 'get_series' : 'get_vod_streams');
-function toItems(kind, src, list) {
+function toItems(kind, srcId, list) {
   return (Array.isArray(list) ? list : []).map((v) => (kind === 'shows'
-    ? { id: `s~${src.id}~${v.series_id}`, name: clean(v.name), poster: v.cover || '', year: year(v), rating: rating(v), plot: v.plot || '', genre: v.genre || '', added: +v.last_modified || 0 }
-    : { id: `m~${src.id}~${v.stream_id}~${v.container_extension || 'mp4'}`, name: clean(v.name), poster: v.stream_icon || '', year: year(v), rating: rating(v), added: +v.added || 0 }));
+    ? { id: `s~${srcId}~${v.series_id}`, name: clean(v.name), poster: v.cover || '', year: year(v), rating: rating(v), plot: v.plot || '', genre: v.genre || '', added: +v.last_modified || 0 }
+    : { id: `m~${srcId}~${v.stream_id}~${v.container_extension || 'mp4'}`, name: clean(v.name), poster: v.stream_icon || '', year: year(v), rating: rating(v), added: +v.added || 0 }));
 }
 // Lower-case words without punctuation, so "Spider-Man" is found by "spider man".
 function wordsOf(t) { return String(t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').split(/[^a-z0-9]+/).filter(Boolean); }
@@ -342,4 +409,4 @@ function topRated(items, { from, to, min, limit = 200, tier = () => 0 } = {}) {
     .slice(0, limit);
 }
 
-module.exports = { Vod, clean, wordsOf, nextEpisode, topRated, epLabel };
+module.exports = { Vod, clean, wordsOf, nextEpisode, topRated, epLabel, oneUpNext };

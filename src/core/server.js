@@ -383,6 +383,7 @@ function createServer(core) {
   core.on('changed', (what) => broadcast({ what }));
   const arlo = core.arlo = new Arlo(core, broadcast);
   const vod = core.vod = new Vod(core);
+  core.on('changed', (what) => { if (what === 'sources' || what === 'channels') vod.unify(); }); // does nothing unless the logins changed
   // Tapper IPTV sync (tapper-sync.js): where you stopped and watched episodes, through Google Drive.
   const tapperSync = core.tapperSync = new TapperSync(core, { env: () => family.env, timers: !process.env.NODE_TEST_CONTEXT });
   const tmdb = core.tmdb = new Tmdb(core);
@@ -814,7 +815,8 @@ function createServer(core) {
 function leaseFor(core, req, kind, id) {
   let lease = null;
   if (kind === 'vod') {
-    const srcId = String(id).split('~')[1];
+    let srcId = String(id).split('~')[1];
+    if (!String(id).startsWith('c~')) srcId = core.vod.provider(srcId).id; // its login may be off or removed
     const what = String(id).startsWith('c~') ? 'Start over' : 'a movie';
     const opts = { alt: !String(id).startsWith('c~') }; // Start over plays from the channel's own login
     try {

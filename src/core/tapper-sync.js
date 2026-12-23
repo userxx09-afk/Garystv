@@ -349,7 +349,7 @@ class TapperSync {
     const entries = { ...this.mirror.entries };
     const me = this.deviceId;
     const since = this.saved.pushedSince || this.now() - FIRST_DAYS * 86400000;
-    const srcFor = (src) => Object.entries(this.saved.sources || {}).find(([, v]) => v === src)?.[0] || `garystv-${src}`;
+    const srcFor = (src) => Object.entries(this.saved.sources || {}).find(([, v]) => v === src || this.core.vod.services.home(v) === src)?.[0] || `garystv-${src}`;
     let n = 0;
     const put = (id, at, fields) => {
       const t = toTapper(id);

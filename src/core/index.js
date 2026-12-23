@@ -24,6 +24,7 @@ try { const net = require('net'); if (net.setDefaultAutoSelectFamily) net.setDef
 const PRECHECK_MS = 3 * 60000; // check a timer's stream this long before it starts
 const { findFfmpeg, findVlc } = require('./tools');
 const commercials = require('./commercials');
+const { Services } = require('./services');
 const { Tuners, capacity } = require('./tuners');
 const { Storage } = require('./storage');
 const { Importer } = require('./importer');
@@ -79,6 +80,7 @@ class DvrCore extends EventEmitter {
     this.active = new Map(); // jobId -> { handle, recId }
     this.log = [];
     this.loadLog();
+    this.services = new Services(this); // which logins are to the same IPTV service (services.js)
     this.tuners = new Tuners(this); // which plan each stream is using (tuners.js)
     this.storage = new Storage(this); // this computer or network storage (storage.js)
     this.importer = new Importer(this); // DVDs and video files added to My Recordings (importer.js)
@@ -152,6 +154,7 @@ class DvrCore extends EventEmitter {
       this.store.write('settings', saved);
       this.store.write('networkDefaultOn', true);
     }
+    this.settleFavorites(); // on a login that was already off
     this.store.write('initialized', true);
     this.syncExtraGuides();
     // Anything that was "recording" when the app last closed did not finish cleanly.
@@ -217,13 +220,17 @@ class DvrCore extends EventEmitter {
   async updateSource(id, patch) {
     this.store.write('sources', this.sources.map((s) => (s.id === id ? { ...s, ...patch, config: { ...s.config, ...(patch.config || {}) } } : s)));
     if (patch.config) await this.scanSource(id);
+    this.settleFavorites();
     this.changed('sources');
   }
 
   removeSource(id) {
+    const gone = this.sources.find((s) => s.id === id);
+    if (gone) this.services.remember(gone, this.channels.filter((c) => c.sourceId === id && c.favorite).map((c) => c.id.slice(id.length + 1)));
     this.store.write('sources', this.sources.filter((s) => s.id !== id));
     this.store.write('channels', this.channels.filter((c) => c.sourceId !== id));
     this.store.write('guides', this.guides.filter((g) => g.sourceId !== id));
+    this.settleFavorites();
     this.syncExtraGuides(); // no Free TV source left: its guides go too
     this.changed('sources');
   }
@@ -255,6 +262,7 @@ class DvrCore extends EventEmitter {
       };
     });
     this.store.write('channels', [...this.channels.filter((c) => c.sourceId !== id), ...fresh]);
+    this.settleFavorites();
     // IPTV playlists often name their own guide; and HDHomeRun has a built-in one.
     if (result.epgUrl && !this.guides.some((g) => g.config.url === result.epgUrl)) {
       this.addGuide({ type: 'xmltv', name: `${src.name} guide`, config: { url: result.epgUrl }, sourceId: id });
@@ -338,6 +346,44 @@ class DvrCore extends EventEmitter {
     const want = on == null ? !has : !!on;
     if (want !== has) this.updateFavList(id, { channelIds: want ? [...list.channelIds, channelId] : list.channelIds.filter((c) => c !== channelId) });
     return { on: want };
+  }
+
+  // Favorite channels (on lists, or pinned) whose login is off or removed go to the same channels on
+  // another login to that service, if one is on: switching logins loses none. Ones with nowhere to
+  // go stay as they are, and move when a login to that service is turned on or added.
+  settleFavorites() {
+    const on = new Set(this.sources.filter((s) => s.enabled).map((s) => s.id));
+    const here = new Set(this.channels.map((c) => c.id));
+    const to = (cid) => {
+      const i = cid.indexOf(':'), src = cid.slice(0, i), key = cid.slice(i + 1);
+      if (i < 0 || on.has(src)) return cid;
+      const s = this.services.on(src).find((x) => here.has(`${x.id}:${key}`));
+      return s ? `${s.id}:${key}` : cid;
+    };
+    let moved = 0;
+    const lists = this.favLists.map((l) => {
+      const ids = l.channelIds.map(to);
+      const n = ids.filter((id, i) => id !== l.channelIds[i]).length;
+      moved += n;
+      return n ? { ...l, channelIds: [...new Set(ids)] } : l;
+    });
+    if (moved) { this.store.write('favlists', lists); this.changed('favlists'); }
+
+    const take = new Set(), give = new Set();
+    for (const c of this.channels) if (c.favorite && to(c.id) !== c.id) { take.add(c.id); give.add(to(c.id)); }
+    const old = { ...this.services.old };
+    let used = false;
+    for (const [src, o] of Object.entries(old)) {
+      const left = (o.pinned || []).filter((key) => { const t = to(`${src}:${key}`); if (t === `${src}:${key}`) return true; give.add(t); return false; });
+      if (left.length !== (o.pinned || []).length) { old[src] = { ...o, pinned: left }; used = true; }
+    }
+    if (used) this.store.write('oldlogins', old);
+    if (give.size) {
+      this.store.write('channels', this.channels.map((c) => (give.has(c.id) ? { ...c, favorite: true } : take.has(c.id) ? { ...c, favorite: false } : c)));
+      this.changed('channels');
+      this.emit('choices');
+    }
+    if (moved || give.size) this.note(`favorites: ${moved + give.size} moved to the same channels on another login to that service`);
   }
 
   removeFavList(id) {
