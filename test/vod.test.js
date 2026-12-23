@@ -106,7 +106,7 @@ test('Shows: finished episodes are remembered and the next one goes on Continue 
   const fs2 = require('fs'), os2 = require('os'), path2 = require('path');
   const dir = fs2.mkdtempSync(path2.join(os2.tmpdir(), 'gtv-eps-'));
   const { Store } = require('../src/core/store');
-  const core = { store: new Store(dir) };
+  const core = { store: new Store(dir), sources: [] };
   const vod = new Vod(core);
   const ep = (n, s = 1) => ({ id: `e~src1~${s}0${n}~mp4`, season: s, episode: n, title: `Episode ${n}`, duration: 1800 });
   const seasons = [{ season: 1, episodes: [ep(1), ep(2), ep(3), ep(4)] }, { season: 2, episodes: [ep(1, 2)] }];

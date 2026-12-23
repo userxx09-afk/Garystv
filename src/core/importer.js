@@ -271,7 +271,7 @@ class Importer {
   // A download: waits for a free stream on its plan (and room on the disk), then saves it. When
   // someone wants that stream to watch, it lets go and starts over once the plan is free again.
   async download(rec, ffmpeg) {
-    const id = rec.source.vod, srcId = id.split('~')[1];
+    const id = rec.source.vod, srcId = this.core.vod.provider(id.split('~')[1]).id;
     const busy = this.busy;
     for (;;) {
       if (busy.cancelled || busy.paused) throw new Error('stopped');

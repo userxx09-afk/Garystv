@@ -13,6 +13,8 @@
 // Timers stay with the place that set them (each records its own).
 const crypto = require('crypto');
 const { planKey } = require('./tuners');
+const { hostsOf } = require('./services');
+const { oneUpNext } = require('./vod');
 
 const BEAT_MS = 30000;
 const RECS_MS = 30000; // how long the other place's recordings list is kept before asking again
@@ -139,6 +141,20 @@ class Sharing {
     }
   }
 
+  // The other place may have a different login to the same service: it gets each plan's service
+  // (its server addresses, scrambled), and finds its own login to it.
+  services() { return Object.fromEntries(this.core.sources.map((s) => [planKey(s), hostsOf(s).map(sha)]).filter(([, h]) => h.length)); }
+  // plan -> the source id here: that plan's, or another login to the same service (one that's on first).
+  planHere(services = {}) {
+    const srcOf = new Map(this.core.sources.map((s) => [planKey(s), s.id]));
+    return (plan) => {
+      if (srcOf.has(plan)) return srcOf.get(plan);
+      const hosts = Array.isArray(services[plan]) ? services[plan] : [];
+      const mates = this.core.sources.filter((s) => hostsOf(s).some((h) => hosts.includes(sha(h))));
+      return (mates.find((s) => s.enabled) || mates[0] || {}).id;
+    };
+  }
+
   // ---------- lists and channel choices ----------
   maps() {
     const keyOf = new Map(this.core.sources.map((s) => [s.id, planKey(s)]));
@@ -166,7 +182,7 @@ class Sharing {
       choices[pid] = [c.alias || '', c.hidden ? 1 : 0, c.favorite ? 1 : 0, manual ? c.mapMode : 'auto', manual && c.guideId ? m.guideOut(c.guideId) : null];
     }
     const favlists = this.core.favLists.map((l) => ({ ...l, channelIds: l.channelIds.map(m.out).filter(Boolean) }));
-    return { stamps: this.stamps, favlists, choices };
+    return { stamps: this.stamps, favlists, choices, services: this.services() };
   }
 
   async pull(p) {
@@ -176,9 +192,12 @@ class Sharing {
     this.applying = true;
     try {
       if ((d.stamps.favlistsAt || 0) > (mine.favlistsAt || 0)) {
-        this.core.store.write('favlists', d.favlists.map((l) => ({ ...l, channelIds: l.channelIds.map(m.in).filter(Boolean) })));
+        const here = this.planHere(d.services);
+        const inn = (pid) => { const i = String(pid).indexOf(':'), src = here(String(pid).slice(0, i)); return src ? `${src}:${String(pid).slice(i + 1)}` : null; };
+        this.core.store.write('favlists', d.favlists.map((l) => ({ ...l, channelIds: [...new Set(l.channelIds.map(inn).filter(Boolean))] })));
         this.stamp('favlistsAt', d.stamps.favlistsAt);
         this.core.changed('favlists');
+        this.core.settleFavorites();
       }
       if ((d.stamps.choicesAt || 0) > (mine.choicesAt || 0)) {
         const byId = new Map();
@@ -203,15 +222,17 @@ class Sharing {
 
   // ---------- movies and shows ----------
   // Their ids carry this GarysTV's provider id (m~<source>~..., e~, s~); between places it's the plan.
-  vodMaps() {
+  vodMaps(services) {
     const keyOf = new Map(this.core.sources.map((s) => [s.id, planKey(s)]));
-    const srcOf = new Map(this.core.sources.map((s) => [planKey(s), s.id]));
-    const swap = (map) => (id) => {
+    const here = this.planHere(services);
+    const swap = (to) => (id) => {
       const m = /^([mes])~([^~]+)~(.+)$/.exec(String(id || ''));
-      return m && map.has(m[2]) ? `${m[1]}~${map.get(m[2])}~${m[3]}` : null;
+      const src = m && to(m[2]);
+      return src ? `${m[1]}~${src}~${m[3]}` : null;
     };
     const key = (fn) => (k) => { const i = String(k).indexOf('|'); const id = i > 0 ? fn(k.slice(i + 1)) : null; return id ? `${k.slice(0, i)}|${id}` : null; };
-    const out = swap(keyOf), inn = swap(srcOf);
+    const out = swap((id) => keyOf.get(id));
+    const inn = swap((plan) => { const id = here(plan); return id && this.core.services.home(id); });
     return { out, in: inn, keyOut: key(out), keyIn: key(inn) };
   }
 
@@ -225,6 +246,7 @@ class Sharing {
       favorites: each(vod.favorites, (id, v) => [m.out(id), v]),
       watched: each(vod.watched, (sid, w) => [m.out(sid), { eps: each(w.eps || {}, (ep, at) => [m.out(ep), at]) }]),
       gone: each(vod.gone, (k, at) => [m.keyOut(k), at]),
+      services: this.services(),
     };
   }
 
@@ -237,12 +259,12 @@ class Sharing {
   // unless it came back after that.
   mergeVod(d, from = 'the other place') {
     const vod = this.core.vod;
-    const m = this.vodMaps();
+    const m = this.vodMaps(d.services);
     const gone = { ...vod.gone };
     for (const [k, at] of Object.entries(d.gone || {})) { const key = m.keyIn(k); if (key && !((gone[key] || 0) >= at)) gone[key] = at; }
     const off = (key, at) => (gone[key] || 0) >= (at || 0);
 
-    const progress = { ...vod.progress };
+    let progress = { ...vod.progress };
     for (const [pid, v] of Object.entries(d.progress || {})) {
       const id = m.in(pid);
       if (!id || !v || off(`p|${id}`, v.at) || (progress[id] && progress[id].at >= v.at)) continue;
@@ -277,16 +299,7 @@ class Sharing {
       if (!watched[sid].last) delete watched[sid].last;
     }
 
-    // One Up next per show (the newest), and none for an episode already watched.
-    const upNext = new Map();
-    for (const [id, v] of Object.entries(progress)) {
-      if (!v.next) continue;
-      const w = watched[v.showId];
-      if (w && w.eps && w.eps[id]) { delete progress[id]; continue; }
-      const had = upNext.get(v.showId);
-      if (had && progress[had].at >= v.at) delete progress[id];
-      else { if (had) delete progress[had]; upNext.set(v.showId, id); }
-    }
+    progress = oneUpNext(progress, watched);
 
     const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     const was = { progress: vod.progress, favorites: vod.favorites, watched: vod.watched };

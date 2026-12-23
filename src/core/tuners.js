@@ -4,6 +4,7 @@
 // When the plan a channel is on is busy, the same channel on another plan with room is used
 // instead (same guide listing, or the same name).
 const crypto = require('crypto');
+const { Services } = require('./services');
 
 const REMOTE_FRESH_MS = 90000; // a linked server reports every 30s; older than this, it's gone
 // A login the provider just refused (most often: it's busy on another app or device, which GarysTV
@@ -35,18 +36,12 @@ function planKey(src) {
   return crypto.createHash('sha1').update(`${src.type}|${where}|${c.username || ''}`).digest('hex').slice(0, 16);
 }
 
-// Where a plan's provider is (its server addresses), for finding other logins to the same provider.
-function planWhere(src) {
-  const c = (src && src.config) || {};
-  return String(c.servers || c.url || c.host || '').split(/\s+/).filter(Boolean)
-    .map((u) => u.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').toLowerCase()).sort().join(' ');
-}
-
 const normName = (s) => String(s || '').toLowerCase().replace(/\b(hd|fhd|uhd|4k|sd|us|usa)\b|[^a-z0-9]/g, '');
 
 class Tuners {
   constructor(core) {
     this.core = core;
+    this.services = core.services || new Services(core);
     this.uses = new Map(); // lease id -> { id, sourceId, channelId, kind: 'live'|'rec', what, since, onBump }
     this.remote = new Map(); // peer id -> { at, name, uses: [{ plan, kind, what }] }
     this.refused = new Map(); // source id -> until when its login is tried last (the provider turned it away)
@@ -100,13 +95,11 @@ class Tuners {
     return this.bestOf(list.filter((c) => !seen.has(c.id) && c.sourceId !== fromSourceId))[0] || null;
   }
 
-  // Other logins to the same IPTV provider (same server addresses): they have the same movies and shows.
+  // Other logins to the same IPTV service (services.js): they have the same movies and shows.
   siblings(sourceId) {
     const src = this.source(sourceId);
     if (!src || src.type !== 'xtream') return [];
-    const where = planWhere(src);
-    return this.core.sources.filter((s) => s.id !== src.id && s.enabled && s.type === 'xtream' && where && planWhere(s) === where
-      && String((s.config || {}).username || '') !== String((src.config || {}).username || ''));
+    return this.services.on(sourceId).filter((s) => s.id !== src.id && String((s.config || {}).username || '') !== String((src.config || {}).username || ''));
   }
 
   // The channel, then the same channel on the other plans (enabled ones only).

@@ -22,7 +22,7 @@ function fakeCore(dir, url) {
     sources: [{ id: 'src1', type: 'xtream', name: 'Plan', enabled: true, config: { servers: 'http://p', username: 'u' } }],
     channels: [{ id: 'src1:5', sourceId: 'src1', name: 'News', streamUrl: 'http://p/live/5' }],
     get recordings() { return recs; },
-    store: { write: (k, v) => { if (k === 'recordings') recs = v; } },
+    store: { read: (k, d) => d, write: (k, v) => { if (k === 'recordings') recs = v; } },
     storage: { recordDir: () => dir, localDir: dir },
     note: (m) => core.notes.push(m), changed: () => {}, emit: () => {},
     patchRecording: (id, p) => { recs = recs.map((r) => (r.id === id ? { ...r, ...p } : r)); },
