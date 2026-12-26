@@ -44,3 +44,33 @@ test('spawnPiped: the helper feeds ffmpeg, and its failure is reported', { skip:
   const r = await run(bad);
   assert.deepStrictEqual(r.fails, ['Assertion x failed at libavcodec/ac4dec.c:1']);
 });
+
+test('ac4: a track the decoder can\'t do moves the channel to the next track, then to silent', () => {
+  ac4._reset();
+  assert.equal(ac4.trackFor('k'), 0);
+  assert.ok(ac4.helperArgs('http://t:5004/auto/v111.1', { track: 1 }).join(' ').includes('-map 0:a:1'));
+  assert.equal(ac4.nextTrack('k'), 1);
+  assert.equal(ac4.trackFor('k'), 1);
+  assert.equal(ac4.nextTrack('k'), 2);
+  assert.equal(ac4.nextTrack('k'), 3);
+  assert.equal(ac4.isBroken('k'), false);
+  assert.equal(ac4.nextTrack('k'), -1);
+  assert.equal(ac4.isBroken('k'), true);
+  ac4._reset();
+});
+
+test('spawnPiped: "Not yet implemented" from the decoder stops the helper and asks for another track', { skip: process.platform === 'win32' }, async () => {
+  const fs = require('fs'), path = require('path'), os = require('os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gtv-ac4u-'));
+  const helper = path.join(dir, 'h.js'), sink = path.join(dir, 's.js');
+  fs.writeFileSync(helper, '#!/usr/bin/env node\nprocess.stderr.write("[aist#0:1/ac4 @ 0x1] [dec:ac4 @ 0x2] Error submitting packet to decoder: Not yet implemented in FFmpeg, patches welcome\\n"); setInterval(() => {}, 1000);\n');
+  fs.writeFileSync(sink, '#!/usr/bin/env node\nprocess.stdin.resume(); process.stdin.on("end", () => process.exit(0));\n');
+  for (const f of [helper, sink]) fs.chmodSync(f, 0o755);
+  const asked = [], fails = [];
+  await new Promise((resolve) => {
+    const p = ac4.spawnPiped(sink, [], { cmd: helper, args: [], unsupported: (e) => asked.push(e) }, { onHelperFailed: (e) => fails.push(e) });
+    p.on('close', resolve);
+  });
+  assert.equal(asked.length, 1);
+  assert.deepStrictEqual(fails, []); // not counted as a failure
+});
