@@ -199,10 +199,17 @@ function vodVideo(video) {
 }
 
 // The ffmpeg-ac4 helper for a plan that needs one ({ cmd, args }), else null. input gets .pre so decodeArgs reads the pipe.
-function preFor(plan, input, opts = {}) {
+// key: the channel or file (which sound track it uses is remembered per key); note: the activity log.
+function preFor(plan, input, { key, note = () => {}, ...opts } = {}) {
   if (!plan.ac4) return null;
   input.pre = true;
-  return { cmd: plan.ac4, args: ac4Tools.helperArgs(input.url, opts) };
+  const track = ac4Tools.trackFor(key);
+  return { cmd: plan.ac4, args: ac4Tools.helperArgs(input.url, { ...opts, track }),
+    unsupported: (e) => {
+      const next = ac4Tools.nextTrack(key);
+      note(next < 0 ? `AC-4: no sound track on ${input.title || key} can be decoded, so it plays without sound (${e})`
+        : `AC-4: sound track ${track + 1} on ${input.title || key} can't be decoded yet (${e}); using track ${next + 1}`);
+    } };
 }
 
 // Transcodes to H.264/AAC MPEG-TS that the built-in player can show. Over-the-air
@@ -211,7 +218,7 @@ async function streamVideo(core, req, res, input, { live, seek = 0, key, vod = f
   const ffmpeg = findFfmpeg(core.settings);
   if (!ffmpeg) return send(res, 501, { error: 'ffmpeg is not installed, so the built-in player is unavailable.' });
   const plan = await videoPlan(core, input, key);
-  const pre = preFor(plan, input, { live, seek, growing: input.growing });
+  const pre = preFor(plan, input, { live, seek, growing: input.growing, key, note: (m) => core.note(m) });
   // Converted movies and shows (often small HEVC files, ~2 Mbps): 4 Mbps is plenty, and lighter on the TV's Wi-Fi than 6.
   const video = vod && !plan.copy ? vodVideo(plan.video) : plan.video;
   const args = ['-hide_banner', '-loglevel', 'error', ...decodeArgs(input, { live, seek, copy: plan.copy, silent: plan.silent, vod }), ...video,
@@ -369,7 +376,7 @@ function createServer(core) {
       const key = input.url;
       if (input.url && /\.m3u8(\?|$)/i.test(input.url)) Object.assign(input, { url: await bestVariant(input.url), hls: true });
       const plan = await videoPlan(core, input, key);
-      const pre = preFor(plan, input, { live: true });
+      const pre = preFor(plan, input, { live: true, key, note: (m) => core.note(m) });
       const args = [...decodeArgs(input, { live: true, copy: plan.copy, silent: plan.silent }), ...plan.video];
       args.silent = plan.silent; // timeshift.js looks for a backup feed with sound
       if (pre) args.pre = { ...pre, failed: (e, how) => {

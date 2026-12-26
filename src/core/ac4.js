@@ -22,14 +22,15 @@ function findAc4(settings = {}) {
 }
 
 // The helper's command line: input (as ffmpeg would open it) -> MPEG-TS on stdout, picture copied, sound AC-3.
-function helperArgs(url, { live = false, seek = 0, growing = false } = {}) {
+// track: which sound track (0 = the first; see nextTrack).
+function helperArgs(url, { live = false, seek = 0, growing = false, track = 0 } = {}) {
   return ['-hide_banner', '-loglevel', 'error', '-nostats',
     ...(seek > 0 ? ['-ss', String(seek)] : []),
     // AC-4 needs a little more of the stream than AC-3 to know its layout; 1 MB is about half a second.
     ...(live ? ['-probesize', '1000000', '-analyzeduration', '1000000', '-fflags', '+nobuffer'] : []),
     ...(growing ? ['-follow', '1', '-rw_timeout', '20000000'] : []),
     ...(/^https?:/i.test(url) ? RECONNECT : []), // as the normal ffmpeg does for a channel
-    '-i', url, '-map', '0:v:0', '-map', '0:a:0', '-c:v', 'copy', '-c:a', 'ac3', '-b:a', '384k', '-f', 'mpegts', 'pipe:1'];
+    '-i', url, '-map', '0:v:0', '-map', `0:a:${track}`, '-c:v', 'copy', '-c:a', 'ac3', '-b:a', '384k', '-f', 'mpegts', 'pipe:1'];
 }
 
 // A helper that stopped with an AC-4 decoding problem, or before sending anything (not just a dropped tuner stream).
@@ -54,6 +55,23 @@ function failed(key, now = Date.now()) {
 }
 const isBroken = (key) => broken.has(key);
 
+// Some AC-4 tracks use a coding the decoder doesn't do yet (decoding them fails with "Not yet
+// implemented"; ffmpeg's look at every track at the start only warns about it, so that's ignored). On Iowa PBS
+// 111.1 the 5.1 track does). ATSC 3.0 stations also send the same programme as a second, stereo
+// track (checked 2026-12-26: 111.1's and 117.1's second tracks follow the first one exactly), so
+// the next track is tried. Per channel, until the engine restarts.
+const UNSUPPORTED = /Error submitting packet to decoder: Not yet implemented|is not in this frame|matches no streams|streams received no packets/i;
+const MAX_TRACK = 3;
+const tracks = new Map(); // key -> sound track to decode
+const trackFor = (key) => tracks.get(key) || 0;
+// -> the next track to try, or -1 when there are none left (the channel then plays silent).
+function nextTrack(key) {
+  const t = trackFor(key) + 1;
+  if (t > MAX_TRACK) { broken.add(key); return -1; }
+  tracks.set(key, t);
+  return t;
+}
+
 // Starts ffmpeg; with pre ({ cmd, args }), the helper first, its output piped into ffmpeg's input.
 // The two live and die together. onHelperFailed(stderr, { early }): the helper stopped by itself with an error.
 function spawnPiped(cmd, args, pre, { onHelperFailed = () => {} } = {}) {
@@ -61,7 +79,12 @@ function spawnPiped(cmd, args, pre, { onHelperFailed = () => {} } = {}) {
   const helper = spawn(pre.cmd, pre.args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   const proc = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   let err = '', ended = false, sent = false;
-  helper.stderr.on('data', (d) => { err = (err + d).slice(-1000); });
+  let unsupported = false;
+  helper.stderr.on('data', (d) => {
+    err = (err + d).slice(-1000);
+    // A track the decoder can't do: stop now (it would never send sound) and let pre.unsupported pick another.
+    if (!unsupported && UNSUPPORTED.test(err)) { unsupported = true; if (pre.unsupported) pre.unsupported(err.trim().split('\n').pop()); helper.kill('SIGKILL'); }
+  });
   helper.stdout.once('data', () => { sent = true; });
   helper.stdout.on('error', () => {});
   proc.stdin.on('error', () => {}); // ffmpeg quit first (EPIPE)
@@ -69,7 +92,7 @@ function spawnPiped(cmd, args, pre, { onHelperFailed = () => {} } = {}) {
   helper.on('error', (e) => { err = e.message; });
   helper.on('close', (code) => {
     // early: it never sent anything (couldn't open the channel at all), which retrying won't fix.
-    if (!ended && code !== 0) onHelperFailed(err.trim().split('\n').pop() || `exit ${code}`, { early: !sent });
+    if (!ended && code !== 0 && !unsupported) onHelperFailed(err.trim().split('\n').pop() || `exit ${code}`, { early: !sent });
     // Its output ending is the end of ffmpeg's input, so ffmpeg finishes up and stops by itself.
   });
   proc.on('close', () => { ended = true; helper.kill('SIGKILL'); });
@@ -77,4 +100,5 @@ function spawnPiped(cmd, args, pre, { onHelperFailed = () => {} } = {}) {
   return proc;
 }
 
-module.exports = { spawnPiped, findAc4, helperArgs, decoderTrouble, failed, isBroken, _reset: () => { failures.clear(); broken.clear(); } };
+module.exports = { spawnPiped, findAc4, helperArgs, decoderTrouble, failed, isBroken, trackFor, nextTrack,
+  _reset: () => { failures.clear(); broken.clear(); tracks.clear(); } };
