@@ -10,6 +10,12 @@
 const MAX_RETRIES = 6;
 const LIVE_S = 8; // this close to the live edge counts as live
 const VIEWER = Math.random().toString(36).slice(2); // tells the engine which buffer viewers are still here
+// Does this screen show HEVC (H.265) itself, 8-bit and 10-bit? Then movies and shows in it come as they
+// are, instead of the engine converting them. HEVC_FAILED: ones that wouldn't show, converted after all.
+const PLAYS_HEVC = (() => {
+  try { return ['hvc1.1.6.L120.B0', 'hvc1.2.4.L120.B0'].every((c) => MediaSource.isTypeSupported(`video/mp4; codecs="${c}"`)); } catch (_) { return false; }
+})();
+const HEVC_FAILED = new Set();
 const serverBase = () => (window.GTV_SERVER || location.origin) + (MANAGING ? `/peer/${MANAGING.id}` : '');
 
 // Playback health: what this TV sees while playing (stutters, how long video pieces take to
@@ -258,14 +264,16 @@ const Player = {
 
   playRec(kind, id, offset) {
     const video = $('#video'), session = this.session;
+    this.hevc = kind === 'vod' && PLAYS_HEVC && !HEVC_FAILED.has(id);
     // Absolute URL: mpegts.js fetches from a worker, which can't resolve relative paths.
-    this.mp = mpegts.createPlayer({ type: 'mpegts', isLive: true, url: `${serverBase()}/stream/${kind}/${encodeURIComponent(id)}?t=${Math.floor(offset)}&v=${VIEWER}` },
+    this.mp = mpegts.createPlayer({ type: 'mpegts', isLive: true, url: `${serverBase()}/stream/${kind}/${encodeURIComponent(id)}?t=${Math.floor(offset)}&v=${VIEWER}${this.hevc ? '&hevc=1' : ''}` },
       { enableWorker: true, liveBufferLatencyChasing: false, lazyLoad: false, autoCleanupSourceBuffer: true });
     // The whole recording has arrived: once the picture reaches the end of it, it has finished.
     // A show's episode: the end can start the next one (Settings > Autoplay the next episode).
     if (kind === 'rec' || this.isEpisode()) this.mp.on(mpegts.Events.LOADING_COMPLETE, () => { if (session === this.session) this.watchEnd(session); });
-    this.mp.on(mpegts.Events.ERROR, () => {
+    this.mp.on(mpegts.Events.ERROR, (type) => {
       if (session !== this.session) return;
+      if (type === mpegts.ErrorTypes.MEDIA_ERROR && this.convertInstead()) return;
       if (kind === 'vod' && this.reconnectVod()) return;
       this.showOsd(kind === 'vod' ? 'Could not play this. The provider may be busy; try again in a moment.' : 'Could not play this recording.');
     });
@@ -512,12 +520,30 @@ const Player = {
   // again from the same spot, up to MAX_RETRIES times in a row.
   watchFreeze(v) {
     const t = v.currentTime || 0;
+    if (this.hevcStuck(v, t) && this.convertInstead()) return;
     if (v.paused || v.seeking || t !== this.stillT) {
       if (t - this.stillT > 0 && t > 120) this.retries = 0; // playing fine again for a while
       this.stillT = t; this.stillSince = Date.now();
       return;
     }
     if (Date.now() - this.stillSince > (t > 0 ? 12000 : 25000)) this.reconnectVod();
+  },
+  // HEVC sent as it is, but no picture: the player gave up on it, sound plays with no frames, or plenty
+  // has arrived and it still won't move. (Nothing arriving is the provider pausing: reconnectVod.)
+  hevcStuck(v, t) {
+    if (!this.hevc) return false;
+    if (v.error) return true;
+    if (v.paused || v.seeking) return false;
+    if (t > 5 && v.getVideoPlaybackQuality && v.videoWidth === 0) return true;
+    return t === this.stillT && Date.now() - this.stillSince > 8000 && Health.ahead() > 5;
+  },
+  // -> whether it starts this movie or episode again from the same spot, converted by the engine.
+  convertInstead() {
+    if (this.kind !== 'vod' || !this.rec || !this.hevc) return false;
+    HEVC_FAILED.add(this.id);
+    this.play('vod', this.id, { offset: this.position(), item: this.rec });
+    this.showOsd('This TV can\'t show this one as it is. Converting it...');
+    return true;
   },
   // -> whether it reconnects (false once it has tried MAX_RETRIES times in a row).
   reconnectVod() {

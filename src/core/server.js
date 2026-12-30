@@ -169,22 +169,24 @@ function hasQuickSync(ffmpeg) {
 // -> { copy, video: ffmpeg video output options }. keyEvery: seconds between keyframes (live buffer pieces).
 // silent: the sound can't be decoded (AC-4), so the picture plays with silence instead of failing.
 const silentNoted = new Set();
-async function videoPlan(core, input, key, keyEvery = 2) {
+// hevc: this player can show HEVC itself, so it needn't be converted.
+async function videoPlan(core, input, key, keyEvery = 2, { hevc = false } = {}) {
   const codecs = await probeCodecs(core, input, key);
   // AC-4 sound: decoded by ffmpeg-ac4 in front (ac4.js) when it's here and hasn't kept failing on this channel.
   const ac4 = codecs.audio === 'ac4' && !input.lavfi && !input.hls && !ac4Tools.isBroken(key) ? ac4Tools.findAc4(core.settings) : null;
   const silent = !ac4 && UNDECODABLE_AUDIO.has(codecs.audio);
-  if (ac4) return { ...(await pictureOptions(core, codecs, keyEvery)), silent: false, ac4 };
+  if (ac4) return { ...(await pictureOptions(core, codecs, keyEvery, hevc)), silent: false, ac4 };
   if (silent && !silentNoted.has(key)) {
     silentNoted.add(key);
     core.note(`this channel's sound (${codecs.audio.toUpperCase()}, ATSC 3.0) can't be played yet, so it plays without sound`);
   }
-  return { ...(await pictureOptions(core, codecs, keyEvery)), silent };
+  return { ...(await pictureOptions(core, codecs, keyEvery, hevc)), silent };
 }
 
-// -> { copy, video }: H.264 passes through; anything else is converted to 8-bit H.264.
-async function pictureOptions(core, codecs, keyEvery) {
-  if (codecs.video.startsWith('h264')) return { copy: true, video: ['-c:v', 'copy'] };
+// -> { copy, video }: H.264 passes through, and so does HEVC when the player asked for it (hevc);
+// anything else is converted to 8-bit H.264.
+async function pictureOptions(core, codecs, keyEvery, hevc = false) {
+  if (codecs.video.startsWith('h264') || (hevc && codecs.video === 'hevc')) return { copy: true, video: ['-c:v', 'copy'] };
   const keys = ['-force_key_frames', `expr:gte(t,n_forced*${keyEvery})`];
   // -pix_fmt: ATSC 3.0 sends 10-bit HEVC. Left as it is, that became 10-bit H.264 ("High 10"), which
   // TV chips can't play, and Quick Sync refused it outright ("Error opening output files: Invalid argument").
@@ -214,10 +216,12 @@ function preFor(plan, input, { key, note = () => {}, ...opts } = {}) {
 
 // Transcodes to H.264/AAC MPEG-TS that the built-in player can show. Over-the-air
 // TV is usually MPEG-2 (which browsers can't decode), so this is always needed.
-async function streamVideo(core, req, res, input, { live, seek = 0, key, vod = false, onError = () => {} }) {
+// hevc: the player shows HEVC itself (player.js, PLAYS_HEVC). Converting a 1080p HEVC episode took
+// nearly all of a home server's CPU and still fell behind, so it stuttered all the way through.
+async function streamVideo(core, req, res, input, { live, seek = 0, key, vod = false, hevc = false, onError = () => {} }) {
   const ffmpeg = findFfmpeg(core.settings);
   if (!ffmpeg) return send(res, 501, { error: 'ffmpeg is not installed, so the built-in player is unavailable.' });
-  const plan = await videoPlan(core, input, key);
+  const plan = await videoPlan(core, input, key, 2, { hevc });
   const pre = preFor(plan, input, { live, seek, growing: input.growing, key, note: (m) => core.note(m) });
   // Converted movies and shows (often small HEVC files, ~2 Mbps): 4 Mbps is plenty, and lighter on the TV's Wi-Fi than 6.
   const video = vod && !plan.copy ? vodVideo(plan.video) : plan.video;
@@ -786,7 +790,7 @@ function createServer(core) {
         if (input.url && /\.m3u8(\?|$)/i.test(input.url)) Object.assign(input, { url: await bestVariant(input.url), hls: true });
         // A refused login is set aside, so the TV's retry (or the next try) uses another login.
         const onError = (err) => { if (lease && refusedError(err)) core.tuners.refuse(lease.sourceId || (lease.channel && lease.channel.sourceId), (/(?:Server returned|HTTP error) (\d{3}[^\n]*)/i.exec(err) || [])[1] || ''); };
-        return streamVideo(core, req, res, input, { live: m[1] === 'live', vod: m[1] === 'vod', seek: +q.t || 0, key, onError });
+        return streamVideo(core, req, res, input, { live: m[1] === 'live', vod: m[1] === 'vod', seek: +q.t || 0, key, hevc: m[1] === 'vod' && q.hevc === '1', onError });
       }
 
       // A video sent from a browser, as the request body (it can be gigabytes, so it isn't read into memory).
