@@ -1005,7 +1005,7 @@ class DvrCore extends EventEmitter {
     for (const [jobId, a] of this.active) {
       if (a.recId === id) { this.skipJob(jobId); await a.handle.done; }
     }
-    if (rec.status === 'importing') await this.importer.cancel(id);
+    if (rec.status === 'importing' || (rec.imported && rec.status === 'failed')) await this.importer.cancel(id); // a failed download has pieces saved
     try { fs.unlinkSync(rec.file); } catch (_) {}
     try { fs.rmdirSync(path.dirname(rec.file)); } catch (_) { /* folder not empty */ }
     if (this.captions) this.captions.remove(id);

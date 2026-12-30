@@ -204,6 +204,7 @@ const DvrView = {
       <div class="meta"><span>${esc(r.channelNumber)} ${esc(r.channelName)}</span><span>${fmt.when(r.start)}</span><span>${fmt.dur(r.end - r.start)}</span><span>${fmt.size(r.size)}</span>
         <span class="status-pill st-${r.status}">${r.status === 'recording' ? '● Recording' : r.status === 'importing' ? (r.paused ? '❚❚ Paused' : `${addingWord(r)} · ${r.progress || 0}%`) : r.status}</span>${r.simulated ? '<span class="tag">PRACTICE</span>' : ''}${r.at ? `<span class="tag">AT ${esc(r.at.toUpperCase())}</span>` : ''}</div>
       ${r.error ? `<div class="s" style="color:var(--yellow)">${esc(r.error)}</div>` : ''}
+      ${canRetry(r) ? `<div class="s" style="color:var(--yellow)">Press OK to ${r.imported === 'download' ? 'resume the download' : 'try again'}.</div>` : ''}
       ${r.status === 'importing' && r.paused ? '<div class="s" style="color:var(--yellow)">Paused. Press OK to resume or cancel it.</div>' : r.status === 'importing' && r.waiting ? `<div class="s" style="color:var(--yellow)">${esc(r.waiting)}</div>` : ''}
       <div class="desc">${esc(r.desc || '')}</div>
       ${r.position > 30 ? `<div class="s">Stopped at ${fmt.clock(r.position)}</div>` : ''}
@@ -222,10 +223,18 @@ const DvrView = {
     if (!r) return;
     if (r.status === 'importing') {
       const dl = r.imported === 'download';
-      const v = await Modal.menu(r.title, `<div class="s">${r.paused ? `Paused. Resume starts it again from the beginning${dl ? ' when a stream is free' : ''}.` : `${dl ? 'Downloading' : 'Being added'}: ${r.waiting ? esc(r.waiting) : r.progress ? `${r.progress}% done` : 'starting...'}. It can be watched when it's done.`}</div>`,
+      const v = await Modal.menu(r.title, `<div class="s">${r.paused ? `Paused. ${dl ? 'Resume carries on from where it stopped, when a stream is free' : 'Resume starts it again from the beginning'}.` : `${dl ? 'Downloading' : 'Being added'}: ${r.waiting ? esc(r.waiting) : r.progress ? `${r.progress}% done` : 'starting...'}. It can be watched when it's done.`}</div>`,
         [r.paused ? { label: '▶  Resume', value: 'resume', cls: 'primary' } : { label: '❚❚  Pause', value: 'pause' },
           { label: dl ? '✕  Cancel the download' : '✕  Stop adding it', value: 'delete', cls: 'danger' }, { label: 'Close', value: null }]);
       if (v === 'pause' || v === 'resume') this.setPaused(r, v === 'pause');
+      if (v === 'delete') this.remove(r);
+      return;
+    }
+    if (canRetry(r)) {
+      const dl = r.imported === 'download';
+      const v = await Modal.menu(r.title, `<div class="s">${dl ? 'The download stopped' : 'It couldn\'t be added'}: ${esc(r.error || 'something went wrong')}<br>${dl ? 'Resume carries on from what was already saved.' : 'Try again starts it from the beginning.'}</div>`,
+        [{ label: dl ? '▶  Resume the download' : '⟲  Try again', value: 'resume', cls: 'primary' }, { label: '🗑  Delete', value: 'delete', cls: 'danger' }, { label: 'Close', value: null }]);
+      if (v === 'resume') this.setPaused(r, false);
       if (v === 'delete') this.remove(r);
       return;
     }
@@ -248,7 +257,7 @@ const DvrView = {
   // Pause / Resume a download (or a video being added): core/importer.js hold / unhold.
   async setPaused(r, on) {
     try { await api.put(`/api/recordings/${r.id}`, { paused: on }); } catch (e) { return toast(e.message); }
-    toast(on ? 'Paused. Its stream is free for watching.' : 'Resumed. It starts again from the beginning.');
+    toast(on ? 'Paused. Its stream is free for watching.' : r.imported === 'download' ? 'Resumed. It carries on from where it stopped.' : 'Resumed. It starts again from the beginning.');
   },
 
   async remove(r) {
@@ -269,6 +278,10 @@ const DvrView = {
     if (r.status === 'importing') {
       return [r.paused ? { label: '▶ Resume', run: () => this.setPaused(r, false), cls: 'primary' } : { label: '❚❚ Pause', run: () => this.setPaused(r, true) },
         { label: r.imported === 'download' ? '✕ Cancel the download...' : '✕ Stop adding it...', run: () => this.remove(r), cls: 'danger' }];
+    }
+    if (canRetry(r)) {
+      return [{ label: r.imported === 'download' ? '▶ Resume the download' : '⟲ Try again', run: () => this.setPaused(r, false), cls: 'primary' },
+        { label: '🗑 Delete...', run: () => this.remove(r), cls: 'danger' }];
     }
     if (r.position > 30 && !r.watched) items.push({ label: `▶ Resume from ${fmt.clock(r.position)}`, run: () => Player.play('rec', r.id, { offset: r.position }), cls: 'primary' });
     items.push({ label: r.position > 30 ? '⟲ Start over' : '▶ Play', run: () => Player.play('rec', r.id), cls: r.position > 30 ? '' : 'primary' });
@@ -392,6 +405,9 @@ const DvrView = {
     return false;
   },
 };
+
+// A download (or a video being added) that failed: Resume / Try again (core/importer.js unhold).
+function canRetry(r) { return r.status === 'failed' && !!r.imported && !!r.source; }
 
 function recItem(r) {
   return `<div class="item nav ${r.watched || r.status === 'recording' ? '' : 'unwatched'}" data-key="r-${r.id}" data-rec="${r.id}">
